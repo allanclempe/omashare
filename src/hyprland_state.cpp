@@ -301,11 +301,14 @@ Catalog buildCatalog(const QVector<Xdph::WindowEntry> &xdphWindows,
     // Index Hyprland clients for O(1) matching by 64-bit address (and fallback lower-32 / class+title).
     QHash<quint64, const ClientInfo *> clientByAddr;
     QHash<quint32, const ClientInfo *> clientByAddrLo;
+    QSet<quint64> groupsWithVisibleTab;
     for (const ClientInfo &c : hypr.clients) {
         if (c.address != 0) {
             clientByAddr.insert(c.address, &c);
             clientByAddrLo.insert(static_cast<quint32>(c.address & 0xFFFFFFFFu), &c);
         }
+        if (!c.groupedAddresses.isEmpty() && c.visible && !c.hidden)
+            groupsWithVisibleTab.insert(c.groupedAddresses.first());
     }
 
     QSet<const ClientInfo *> matchedClients;
@@ -357,7 +360,10 @@ Catalog buildCatalog(const QVector<Xdph::WindowEntry> &xdphWindows,
                 w.groupId = client->groupedAddresses.first();
                 const qsizetype idx = client->groupedAddresses.indexOf(client->address);
                 w.groupIndex = idx >= 0 ? static_cast<int>(idx + 1) : 1;
-                w.isHiddenInGroup = client->hidden;
+                // Hyprland 0.57+ reports inactive tabs in a group with
+                // `hidden: false, visible: false` while the active tab has `visible: true`.
+                w.isHiddenInGroup = client->hidden
+                    || (!client->visible && (w.isActiveWorkspace || groupsWithVisibleTab.contains(w.groupId)));
             }
             w.isFloating = client->floating;
             w.isFullscreen = client->fullscreen;

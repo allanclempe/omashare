@@ -271,7 +271,7 @@ private slots:
             {"address":"0x200","class":"chromium","title":"Tab One","workspace":{"id":2,"name":"2","type":"normal"},
              "monitor":1,"mapped":true,"hidden":false,"visible":true,"floating":false,"fullscreen":0,"focusHistoryID":0,"size":[1920,1080],"grouped":["0x200","0x201"]},
             {"address":"0x201","class":"ghostty","title":"Hidden Terminal","workspace":{"id":2,"name":"2","type":"normal"},
-             "monitor":1,"mapped":true,"hidden":true,"visible":false,"floating":false,"fullscreen":0,"focusHistoryID":4,"size":[1920,1080],"grouped":["0x200","0x201"]},
+             "monitor":1,"mapped":true,"hidden":false,"visible":false,"floating":false,"fullscreen":0,"focusHistoryID":4,"size":[1920,1080],"grouped":["0x200","0x201"]},
             {"address":"0x202","class":"zed","title":"Editor","workspace":{"id":2,"name":"2","type":"normal"},
              "monitor":1,"mapped":true,"hidden":false,"visible":true,"floating":false,"fullscreen":0,"focusHistoryID":1,"size":[1920,1080],"grouped":[]},
             {"address":"0x300","class":"obsidian","title":"Notes","workspace":{"address":"special:qconsole","type":"special","name":"special:qconsole"},
