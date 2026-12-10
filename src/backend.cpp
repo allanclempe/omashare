@@ -20,14 +20,41 @@ QString prettyAppClass(const QString &windowClass) {
     return s;
 }
 
+bool matchesWordFuzzy(const QString &needle, const QString &text) {
+    if (needle.size() < 2)
+        return false;
+    // Match ordered characters within a single word starting at the word's first
+    // letter (e.g. "obsdn" -> "obsidian", "ghst" -> "ghostty") so short queries
+    // never match scattered letters across unrelated words.
+    qsizetype i = 0;
+    const qsizetype n = text.size();
+    while (i < n) {
+        while (i < n && !text[i].isLetterOrNumber())
+            ++i;
+        const qsizetype start = i;
+        while (i < n && text[i].isLetterOrNumber())
+            ++i;
+        if (i - start < needle.size() || text[start] != needle[0])
+            continue;
+        qsizetype ni = 1;
+        for (qsizetype wi = start + 1; wi < i && ni < needle.size(); ++wi) {
+            if (text[wi] == needle[ni])
+                ++ni;
+        }
+        if (ni == needle.size())
+            return true;
+    }
+    return false;
+}
+
 bool matchesSearch(const Hypr::EnrichedWindow &w, const QStringList &tokens) {
     if (tokens.isEmpty())
         return true;
 
-    QString haystack = w.title + QLatin1Char(' ') + w.windowClass + QLatin1Char(' ') + prettyAppClass(w.windowClass)
-        + QLatin1Char(' ') + w.workspaceName + QLatin1Char(' ') + w.monitorName;
+    const QString primary = (w.title + QLatin1Char(' ') + w.windowClass + QLatin1Char(' ') + prettyAppClass(w.windowClass)).toLower();
+    QString haystack = primary + QLatin1Char(' ') + w.workspaceName.toLower() + QLatin1Char(' ') + w.monitorName.toLower();
     if (!w.workspaceName.isEmpty())
-        haystack += QStringLiteral(" ws") + w.workspaceName + QStringLiteral(" workspace ") + w.workspaceName;
+        haystack += QStringLiteral(" ws") + w.workspaceName.toLower() + QStringLiteral(" workspace ") + w.workspaceName.toLower();
     if (w.isSpecialWorkspace)
         haystack += QStringLiteral(" special scratchpad");
     if (w.isActiveWorkspace)
@@ -36,11 +63,13 @@ bool matchesSearch(const Hypr::EnrichedWindow &w, const QStringList &tokens) {
         haystack += QStringLiteral(" group grouped tab");
     if (w.isHiddenInGroup)
         haystack += QStringLiteral(" hidden inactive");
-    const QString lower = haystack.toLower();
 
     for (const QString &token : tokens) {
-        if (!lower.contains(token))
-            return false;
+        if (haystack.contains(token))
+            continue;
+        if (matchesWordFuzzy(token, primary))
+            continue;
+        return false;
     }
     return true;
 }
@@ -464,7 +493,6 @@ void Backend::rebuildStaticModels() {
     // Workspace filter chips for the Windows tab.
     m_workspaceFilters.clear();
     m_groupedWindowCount = 0;
-    int currentCount = 0;
     QVector<QString> wsOrder;
     QHash<QString, int> wsCounts;
     QHash<QString, bool> wsSpecial;
@@ -473,8 +501,6 @@ void Backend::rebuildStaticModels() {
     for (const Hypr::EnrichedWindow &w : m_catalog.windows) {
         if (w.isGrouped)
             ++m_groupedWindowCount;
-        if (w.isActiveWorkspace)
-            ++currentCount;
         if (!w.workspaceName.isEmpty()) {
             if (!wsCounts.contains(w.workspaceName))
                 wsOrder.push_back(w.workspaceName);
@@ -498,20 +524,16 @@ void Backend::rebuildStaticModels() {
 
     m_workspaceFilters.push_back(makeChip(QString(), QStringLiteral("all"), QString(), false, false,
                                           static_cast<int>(m_catalog.windows.size())));
-    if (currentCount > 0 && currentCount < m_catalog.windows.size()) {
-        m_workspaceFilters.push_back(
-            makeChip(QStringLiteral("__current__"), QStringLiteral("current"), QString(), false, true, currentCount));
-    }
-    if (m_groupedWindowCount > 0) {
-        m_workspaceFilters.push_back(makeChip(QStringLiteral("__grouped__"), QStringLiteral("grouped"), QString(),
-                                              false, false, m_groupedWindowCount));
-    }
     if (wsOrder.size() > 1) {
         for (const QString &wsName : wsOrder) {
             m_workspaceFilters.push_back(makeChip(wsName, QStringLiteral("workspace"), wsName,
                                                   wsSpecial.value(wsName, false), wsActive.value(wsName, false),
                                                   wsCounts.value(wsName, 0)));
         }
+    }
+    if (m_groupedWindowCount > 0) {
+        m_workspaceFilters.push_back(makeChip(QStringLiteral("__grouped__"), QStringLiteral("grouped"), QString(),
+                                              false, false, m_groupedWindowCount));
     }
 }
 

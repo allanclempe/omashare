@@ -5,10 +5,10 @@ import QtQuick.Layouts
 
 ApplicationWindow {
     id: win
-    width: 1020
-    height: 680
-    minimumWidth: 680
-    minimumHeight: 480
+    width: 960
+    height: 640
+    minimumWidth: 640
+    minimumHeight: 460
     visible: !backend.layerShellMode
     title: qsTr("Share Screen")
     color: backend.layerShellMode ? "transparent" : theme.background
@@ -20,15 +20,27 @@ ApplicationWindow {
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     readonly property color cardSurface: theme.colors.lighter_background
-                                         || (theme.light ? Qt.darker(theme.background, 1.04) : Qt.lighter(theme.background, 1.22))
-    readonly property color previewSurface: theme.light ? Qt.darker(theme.background, 1.09) : Qt.darker(theme.background, 1.25)
-    readonly property color subtleBorder: Qt.alpha(theme.foreground, theme.light ? 0.14 : 0.16)
-    readonly property color mutedText: Qt.alpha(theme.foreground, 0.65)
+                                         || (theme.light ? Qt.darker(theme.background, 1.04) : Qt.lighter(theme.background, 1.20))
+    readonly property color previewSurface: theme.light ? Qt.darker(theme.background, 1.08) : Qt.darker(theme.background, 1.24)
+    readonly property color subtleBorder: Qt.alpha(theme.foreground, theme.light ? 0.13 : 0.14)
+    readonly property color mutedText: Qt.alpha(theme.foreground, 0.62)
     readonly property bool typing: searchField.activeFocus && backend.activeTab === 0
     readonly property bool typingNonEmpty: typing && searchField.text.length > 0
     readonly property int windowGridColumns: panel.width >= 760 ? 3 : 2
     readonly property int outputGridColumns: backend.outputs.length <= 1 ? 1 : (panel.width >= 760 ? 2 : 1)
     readonly property int workspaceGridColumns: panel.width >= 760 ? 3 : 2
+    property bool scrollHoverLock: false
+
+    Timer {
+        id: scrollLockTimer
+        interval: 140
+        onTriggered: win.scrollHoverLock = false
+    }
+
+    function lockHoverDuringScroll() {
+        win.scrollHoverLock = true
+        scrollLockTimer.restart()
+    }
 
     function focusSearchIfWindowsTab() {
         if (backend.activeTab === 0) {
@@ -81,6 +93,10 @@ ApplicationWindow {
 
     Component.onCompleted: focusSearchIfWindowsTab()
 
+    // On Wayland layer-shell, wl_keyboard.enter arrives after show(), so grab
+    // search focus when the window actually becomes active.
+    onActiveChanged: if (active) focusSearchIfWindowsTab()
+
     Connections {
         target: backend
         function onActiveTabChanged() {
@@ -88,8 +104,6 @@ ApplicationWindow {
         }
     }
 
-    // Keyboard shortcuts. Bare letter shortcuts stay disabled while typing in
-    // the search box; Ctrl+ and navigation keys stay active throughout.
     Shortcut { sequence: "F1"; onActivated: helpPopup.opened ? helpPopup.close() : helpPopup.open() }
     Shortcut { sequence: "Ctrl+?"; onActivated: helpPopup.opened ? helpPopup.close() : helpPopup.open() }
     Shortcut { sequence: "?"; enabled: !win.typing; onActivated: helpPopup.opened ? helpPopup.close() : helpPopup.open() }
@@ -115,6 +129,14 @@ ApplicationWindow {
         }
     }
     Shortcut {
+        sequence: "/"
+        enabled: !win.typing
+        onActivated: {
+            backend.activeTab = 0
+            searchField.forceActiveFocus()
+        }
+    }
+    Shortcut {
         sequence: "Ctrl+G"
         enabled: backend.groupedWindowCount > 0
         onActivated: {
@@ -131,11 +153,10 @@ ApplicationWindow {
     Shortcut { sequence: "Return"; enabled: !helpPopup.opened; onActivated: backend.activateSelected() }
     Shortcut { sequence: "Enter"; enabled: !helpPopup.opened; onActivated: backend.activateSelected() }
 
-    // Full-screen scrim in Wayland layer-shell mode: catches outside clicks to
-    // cancel cleanly so the picker never gets stranded.
+    // Full-screen scrim in Wayland layer-shell mode: outside click cancels.
     Rectangle {
         anchors.fill: parent
-        color: backend.layerShellMode ? Qt.rgba(0, 0, 0, 0.46) : theme.background
+        color: backend.layerShellMode ? Qt.rgba(0, 0, 0, 0.48) : theme.background
 
         MouseArea {
             anchors.fill: parent
@@ -149,8 +170,8 @@ ApplicationWindow {
         focus: true
         anchors.centerIn: backend.layerShellMode ? parent : undefined
         anchors.fill: backend.layerShellMode ? undefined : parent
-        width: backend.layerShellMode ? Math.min(1040, Math.max(680, parent.width - 96)) : parent.width
-        height: backend.layerShellMode ? Math.min(720, Math.max(480, parent.height - 96)) : parent.height
+        width: backend.layerShellMode ? Math.min(980, Math.max(640, parent.width - 96)) : parent.width
+        height: backend.layerShellMode ? Math.min(680, Math.max(460, parent.height - 96)) : parent.height
         LayoutMirroring.enabled: win.rightToLeft
         LayoutMirroring.childrenInherit: true
 
@@ -163,7 +184,6 @@ ApplicationWindow {
             border.color: backend.layerShellMode ? theme.accent : "transparent"
             clip: true
 
-            // Absorb clicks inside the dialog card so they don't hit the scrim.
             MouseArea {
                 anchors.fill: parent
             }
@@ -172,122 +192,69 @@ ApplicationWindow {
                 anchors.fill: parent
                 spacing: 0
 
-                // ── Top header + category tabs ───────────────────────────────
-                Rectangle {
+                // ── Minimal top tab bar ──────────────────────────────────────
+                Item {
                     Layout.fillWidth: true
-                    implicitHeight: 58
-                    color: win.cardSurface
+                    implicitHeight: 52
 
                     RowLayout {
                         anchors.fill: parent
                         anchors.leftMargin: 18
-                        anchors.rightMargin: 14
-                        spacing: 12
+                        anchors.rightMargin: 12
+                        spacing: 8
 
                         RowLayout {
-                            spacing: 8
+                            spacing: 4
 
-                            Label {
-                                text: qsTr("Share Screen")
-                                font.pixelSize: 16
-                                font.bold: true
-                                color: theme.foreground
-                            }
+                            Repeater {
+                                model: [
+                                    { id: 0, objectName: "tabWindows", label: qsTr("Windows") },
+                                    { id: 1, objectName: "tabScreens", label: qsTr("Screens") },
+                                    { id: 2, objectName: "tabWorkspaces", label: qsTr("Workspaces") },
+                                    { id: 3, objectName: "tabRegion", label: qsTr("Region") }
+                                ]
 
-                            Rectangle {
-                                visible: backend.demoMode
-                                radius: Math.min(4, theme.radius)
-                                color: Qt.alpha(theme.accent, 0.2)
-                                border.width: 1
-                                border.color: Qt.alpha(theme.accent, 0.5)
-                                implicitWidth: demoLabel.implicitWidth + 10
-                                implicitHeight: demoLabel.implicitHeight + 4
+                                delegate: Rectangle {
+                                    id: tabPill
+                                    required property var modelData
+                                    readonly property bool active: backend.activeTab === modelData.id
 
-                                Label {
-                                    id: demoLabel
-                                    anchors.centerIn: parent
-                                    text: qsTr("Preview")
-                                    font.pixelSize: 10
-                                    font.bold: true
-                                    color: theme.accent
+                                    objectName: modelData.objectName
+                                    radius: Math.min(4, theme.radius)
+                                    color: active
+                                           ? theme.accent
+                                           : (tabMouse.containsMouse ? Qt.alpha(theme.foreground, 0.08) : "transparent")
+                                    implicitWidth: tabLbl.implicitWidth + 24
+                                    implicitHeight: 30
+
+                                    Label {
+                                        id: tabLbl
+                                        anchors.centerIn: parent
+                                        text: tabPill.modelData.label
+                                        font.pixelSize: 13
+                                        font.bold: tabPill.active
+                                        color: tabPill.active ? theme.accentForeground : win.mutedText
+                                    }
+
+                                    MouseArea {
+                                        id: tabMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: backend.activeTab = tabPill.modelData.id
+                                    }
                                 }
                             }
                         }
 
                         Item { Layout.fillWidth: true }
 
-                        // Category segmented bar: Windows | Screens | Workspaces | Region
-                        Rectangle {
-                            radius: Math.min(4, theme.radius)
-                            color: Qt.alpha(theme.foreground, theme.light ? 0.06 : 0.08)
-                            border.width: 1
-                            border.color: win.subtleBorder
-                            implicitWidth: tabRow.implicitWidth + 6
-                            implicitHeight: 34
-
-                            RowLayout {
-                                id: tabRow
-                                anchors.centerIn: parent
-                                spacing: 2
-
-                                Repeater {
-                                    model: [
-                                        { id: 0, objectName: "tabWindows", label: qsTr("Windows"), count: backend.totalWindowCount },
-                                        { id: 1, objectName: "tabScreens", label: qsTr("Screens"), count: backend.outputs.length },
-                                        { id: 2, objectName: "tabWorkspaces", label: qsTr("Workspaces"), count: backend.workspaces.length },
-                                        { id: 3, objectName: "tabRegion", label: qsTr("Region"), count: -1 }
-                                    ]
-
-                                    delegate: Rectangle {
-                                        id: tabPill
-                                        required property var modelData
-                                        readonly property bool active: backend.activeTab === modelData.id
-
-                                        objectName: modelData.objectName
-                                        radius: Math.min(4, theme.radius)
-                                        color: active ? theme.accent : (tabMouse.containsMouse ? Qt.alpha(theme.foreground, 0.08) : "transparent")
-                                        implicitWidth: tabContent.implicitWidth + 20
-                                        implicitHeight: 28
-
-                                        RowLayout {
-                                            id: tabContent
-                                            anchors.centerIn: parent
-                                            spacing: 6
-
-                                            Label {
-                                                text: tabPill.modelData.label
-                                                font.pixelSize: 12
-                                                font.bold: tabPill.active
-                                                color: tabPill.active ? theme.accentForeground : theme.foreground
-                                            }
-
-                                            Label {
-                                                visible: tabPill.modelData.count >= 0
-                                                text: String(tabPill.modelData.count)
-                                                font.pixelSize: 11
-                                                color: tabPill.active
-                                                       ? Qt.alpha(theme.accentForeground, 0.82)
-                                                       : win.mutedText
-                                            }
-                                        }
-
-                                        MouseArea {
-                                            id: tabMouse
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: backend.activeTab = tabPill.modelData.id
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
                         ToolButton {
                             objectName: "helpButton"
                             text: "?"
-                            font.pixelSize: 14
+                            font.pixelSize: 13
                             font.bold: true
+                            opacity: hovered ? 1.0 : 0.65
                             focusPolicy: Qt.NoFocus
                             Material.roundedScale: theme.radius
                             ToolTip.visible: hovered
@@ -298,7 +265,8 @@ ApplicationWindow {
                         ToolButton {
                             objectName: "closeButton"
                             text: "×"
-                            font.pixelSize: 18
+                            font.pixelSize: 17
+                            opacity: hovered ? 1.0 : 0.65
                             focusPolicy: Qt.NoFocus
                             Material.roundedScale: theme.radius
                             ToolTip.visible: hovered
@@ -321,89 +289,97 @@ ApplicationWindow {
                     Layout.fillHeight: true
                     currentIndex: backend.activeTab
 
-                    // ── Page 0: Windows (workspace-grouped + tab-group-aware) ─
+                    // ── Page 0: Windows ──────────────────────────────────────
                     Item {
                         ColumnLayout {
                             anchors.fill: parent
                             anchors.margins: 16
                             spacing: 12
 
-                            // Search bar + filter chips
-                            RowLayout {
+                            // Clean search + filter bar
+                            Rectangle {
                                 Layout.fillWidth: true
-                                spacing: 10
+                                implicitHeight: 40
+                                radius: Math.min(4, theme.radius)
+                                color: win.cardSurface
+                                border.width: searchField.activeFocus ? 2 : 1
+                                border.color: searchField.activeFocus ? theme.accent : win.subtleBorder
 
-                                Rectangle {
-                                    Layout.fillWidth: true
-                                    implicitHeight: 40
-                                    radius: Math.min(4, theme.radius)
-                                    color: win.cardSurface
-                                    border.width: searchField.activeFocus ? 2 : 1
-                                    border.color: searchField.activeFocus ? theme.accent : win.subtleBorder
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 12
+                                    anchors.rightMargin: 8
+                                    spacing: 8
 
-                                    RowLayout {
-                                        anchors.fill: parent
-                                        anchors.leftMargin: 12
-                                        anchors.rightMargin: 8
-                                        spacing: 8
+                                    Label {
+                                        text: "⌕"
+                                        font.pixelSize: 16
+                                        color: searchField.activeFocus ? theme.accent : win.mutedText
+                                    }
 
-                                        TextInput {
-                                            id: searchField
-                                            objectName: "searchField"
-                                            Layout.fillWidth: true
-                                            color: theme.foreground
-                                            selectionColor: theme.accent
-                                            selectedTextColor: theme.accentForeground
-                                            horizontalAlignment: win.rightToLeft ? TextInput.AlignRight : TextInput.AlignLeft
+                                    TextInput {
+                                        id: searchField
+                                        objectName: "searchField"
+                                        Layout.fillWidth: true
+                                        color: theme.foreground
+                                        selectionColor: theme.accent
+                                        selectedTextColor: theme.accentForeground
+                                        horizontalAlignment: win.rightToLeft ? TextInput.AlignRight : TextInput.AlignLeft
+                                        font.pixelSize: 13
+                                        clip: true
+                                        text: backend.searchQuery
+                                        onTextChanged: if (backend.searchQuery !== text) backend.searchQuery = text
+                                        onAccepted: backend.activateSelected()
+
+                                        Label {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            anchors.left: parent.left
+                                            anchors.right: parent.right
+                                            visible: searchField.text.length === 0
+                                            text: qsTr("Type to filter windows…")
+                                            color: win.mutedText
+                                            horizontalAlignment: Text.AlignLeft
                                             font.pixelSize: 13
-                                            clip: true
-                                            text: backend.searchQuery
-                                            onTextChanged: if (backend.searchQuery !== text) backend.searchQuery = text
-                                            onAccepted: backend.activateSelected()
-
-                                            Label {
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                anchors.left: parent.left
-                                                anchors.right: parent.right
-                                                visible: searchField.text.length === 0
-                                                text: qsTr("Filter by window title, app, workspace, or group…")
-                                                color: win.mutedText
-                                                horizontalAlignment: Text.AlignLeft
-                                                font.pixelSize: 13
-                                                elide: Text.ElideRight
-                                            }
+                                            elide: Text.ElideRight
                                         }
+                                    }
 
-                                        ToolButton {
-                                            visible: searchField.text.length > 0
-                                            text: "×"
-                                            implicitWidth: 28
-                                            implicitHeight: 28
-                                            focusPolicy: Qt.NoFocus
-                                            onClicked: {
-                                                backend.searchQuery = ""
-                                                searchField.forceActiveFocus()
-                                            }
+                                    Label {
+                                        visible: backend.searchQuery.length > 0 || backend.workspaceFilter.length > 0
+                                        text: qsTr("%1 / %2").arg(backend.filteredWindows.length).arg(backend.totalWindowCount)
+                                        font.pixelSize: 11
+                                        color: win.mutedText
+                                    }
+
+                                    ToolButton {
+                                        visible: searchField.text.length > 0
+                                        text: "×"
+                                        implicitWidth: 26
+                                        implicitHeight: 26
+                                        focusPolicy: Qt.NoFocus
+                                        onClicked: {
+                                            backend.searchQuery = ""
+                                            searchField.forceActiveFocus()
                                         }
                                     }
                                 }
                             }
 
-                            // Workspace & Group filter chips
+                            // Minimal workspace & group filter pills
                             Flickable {
                                 id: filterFlick
                                 visible: backend.workspaceFilters.length > 1
                                 Layout.fillWidth: true
-                                implicitHeight: 30
+                                implicitHeight: 28
                                 contentWidth: Math.max(width, filterRow.implicitWidth)
-                                contentHeight: 30
+                                contentHeight: 28
                                 clip: true
                                 flickableDirection: Flickable.HorizontalFlick
 
                                 Row {
                                     id: filterRow
                                     spacing: 6
-                                    height: 30
+                                    height: 28
                                     x: win.rightToLeft && implicitWidth < filterFlick.width
                                        ? (filterFlick.width - implicitWidth)
                                        : 0
@@ -416,33 +392,43 @@ ApplicationWindow {
                                             readonly property bool active: backend.workspaceFilter === modelData.id
                                             readonly property string chipText: {
                                                 if (modelData.kind === "all")
-                                                    return qsTr("All (%1)").arg(modelData.count)
-                                                if (modelData.kind === "current")
-                                                    return qsTr("Current (%1)").arg(modelData.count)
+                                                    return qsTr("All")
                                                 if (modelData.kind === "grouped")
-                                                    return qsTr("Grouped (%1)").arg(modelData.count)
+                                                    return qsTr("Grouped")
                                                 if (modelData.isSpecial)
-                                                    return qsTr("Special · %1 (%2)").arg(modelData.displayName).arg(modelData.count)
-                                                return qsTr("WS %1 (%2)").arg(modelData.displayName).arg(modelData.count)
+                                                    return modelData.displayName
+                                                return qsTr("WS %1").arg(modelData.displayName)
                                             }
 
                                             objectName: "filter_" + (modelData.id || "all")
-                                            height: 28
-                                            width: chipLabel.implicitWidth + 20
+                                            height: 26
+                                            width: chipRow.implicitWidth + 18
                                             radius: Math.min(4, theme.radius)
                                             color: active
                                                    ? theme.accent
-                                                   : (chipMouse.containsMouse ? Qt.alpha(theme.foreground, 0.10) : win.cardSurface)
+                                                   : (chipMouse.containsMouse ? Qt.alpha(theme.foreground, 0.08) : "transparent")
                                             border.width: 1
                                             border.color: active ? theme.accent : win.subtleBorder
 
-                                            Label {
-                                                id: chipLabel
+                                            RowLayout {
+                                                id: chipRow
                                                 anchors.centerIn: parent
-                                                text: chip.chipText
-                                                font.pixelSize: 11
-                                                font.bold: chip.active
-                                                color: chip.active ? theme.accentForeground : theme.foreground
+                                                spacing: 5
+
+                                                Rectangle {
+                                                    visible: chip.modelData.kind === "workspace" && !!chip.modelData.isActive
+                                                    Layout.preferredWidth: 6
+                                                    Layout.preferredHeight: 6
+                                                    radius: 3
+                                                    color: chip.active ? theme.accentForeground : theme.accent
+                                                }
+
+                                                Label {
+                                                    text: chip.chipText
+                                                    font.pixelSize: 11
+                                                    font.bold: chip.active
+                                                    color: chip.active ? theme.accentForeground : win.mutedText
+                                                }
                                             }
 
                                             MouseArea {
@@ -471,6 +457,11 @@ ApplicationWindow {
                                     boundsBehavior: Flickable.StopAtBounds
                                     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
+                                    WheelScroll {
+                                        flickable: windowsFlick
+                                        onScrolled: win.lockHoverDuringScroll()
+                                    }
+
                                     ColumnLayout {
                                         id: sectionsColumn
                                         width: windowsFlick.width - 10
@@ -484,10 +475,18 @@ ApplicationWindow {
                                                 Layout.fillWidth: true
                                                 spacing: 8
 
-                                                // Workspace section header
+                                                // Quiet workspace heading
                                                 RowLayout {
                                                     Layout.fillWidth: true
-                                                    spacing: 8
+                                                    spacing: 7
+
+                                                    Rectangle {
+                                                        visible: !!sectionCol.modelData.isActive
+                                                        Layout.preferredWidth: 7
+                                                        Layout.preferredHeight: 7
+                                                        radius: 4
+                                                        color: theme.accent
+                                                    }
 
                                                     Label {
                                                         text: sectionCol.modelData.workspaceName === ""
@@ -497,67 +496,17 @@ ApplicationWindow {
                                                                  : qsTr("Workspace %1").arg(sectionCol.modelData.displayName))
                                                         font.pixelSize: 12
                                                         font.bold: true
-                                                        color: theme.foreground
-                                                    }
-
-                                                    Rectangle {
-                                                        visible: !!sectionCol.modelData.isActive
-                                                        radius: Math.min(4, theme.radius)
-                                                        color: theme.accent
-                                                        implicitWidth: wsCurrentLbl.implicitWidth + 10
-                                                        implicitHeight: wsCurrentLbl.implicitHeight + 4
-
-                                                        Label {
-                                                            id: wsCurrentLbl
-                                                            anchors.centerIn: parent
-                                                            text: qsTr("Current")
-                                                            font.pixelSize: 10
-                                                            font.bold: true
-                                                            color: theme.accentForeground
-                                                        }
+                                                        color: sectionCol.modelData.isActive ? theme.foreground : win.mutedText
                                                     }
 
                                                     Label {
-                                                        visible: !!(sectionCol.modelData.monitorName)
+                                                        visible: backend.outputs.length > 1 && !!(sectionCol.modelData.monitorName)
                                                         text: sectionCol.modelData.monitorName || ""
                                                         font.pixelSize: 11
                                                         color: win.mutedText
                                                     }
 
-                                                    Label {
-                                                        text: "·  " + qsTr("%Ln windows", "", sectionCol.modelData.windowCount)
-                                                        font.pixelSize: 11
-                                                        color: win.mutedText
-                                                    }
-
                                                     Item { Layout.fillWidth: true }
-
-                                                    // Quick action to share the entire workspace directly from its section header.
-                                                    Rectangle {
-                                                        visible: !!sectionCol.modelData.canShareWorkspace
-                                                        radius: Math.min(4, theme.radius)
-                                                        color: wsQuickMouse.containsMouse ? Qt.alpha(theme.accent, 0.16) : "transparent"
-                                                        border.width: 1
-                                                        border.color: wsQuickMouse.containsMouse ? theme.accent : win.subtleBorder
-                                                        implicitWidth: wsQuickLbl.implicitWidth + 14
-                                                        implicitHeight: wsQuickLbl.implicitHeight + 6
-
-                                                        Label {
-                                                            id: wsQuickLbl
-                                                            anchors.centerIn: parent
-                                                            text: qsTr("Share workspace")
-                                                            font.pixelSize: 11
-                                                            color: wsQuickMouse.containsMouse ? theme.accent : win.mutedText
-                                                        }
-
-                                                        MouseArea {
-                                                            id: wsQuickMouse
-                                                            anchors.fill: parent
-                                                            hoverEnabled: true
-                                                            cursorShape: Qt.PointingHandCursor
-                                                            onClicked: backend.selectWorkspaceByName(sectionCol.modelData.workspaceName)
-                                                        }
-                                                    }
                                                 }
 
                                                 Flow {
@@ -580,7 +529,7 @@ ApplicationWindow {
                                                             previewBackground: win.previewSurface
                                                             subtleBorder: win.subtleBorder
                                                             mutedText: win.mutedText
-                                                            onHovered: backend.selectedIndex = modelData.flatIndex
+                                                            onHovered: if (!win.scrollHoverLock) backend.selectedIndex = modelData.flatIndex
                                                             onActivated: backend.selectWindow(modelData.handleLo)
                                                             onSelectedChangedToActive: function(target) {
                                                                 win.ensureVisibleInFlickable(windowsFlick, sectionsColumn, target)
@@ -657,6 +606,11 @@ ApplicationWindow {
                                     boundsBehavior: Flickable.StopAtBounds
                                     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
+                                    WheelScroll {
+                                        flickable: outputsFlick
+                                        onScrolled: win.lockHoverDuringScroll()
+                                    }
+
                                     GridLayout {
                                         id: outputsGrid
                                         width: outputsFlick.width - 10
@@ -677,7 +631,7 @@ ApplicationWindow {
                                                 previewBackground: win.previewSurface
                                                 subtleBorder: win.subtleBorder
                                                 mutedText: win.mutedText
-                                                onHovered: backend.selectedIndex = modelData.index
+                                                onHovered: if (!win.scrollHoverLock) backend.selectedIndex = modelData.index
                                                 onActivated: backend.selectOutput(modelData.name)
                                             }
                                         }
@@ -711,6 +665,11 @@ ApplicationWindow {
                                 boundsBehavior: Flickable.StopAtBounds
                                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
+                                WheelScroll {
+                                    flickable: workspacesFlick
+                                    onScrolled: win.lockHoverDuringScroll()
+                                }
+
                                 Flow {
                                     id: workspacesGrid
                                     width: workspacesFlick.width - 10
@@ -731,7 +690,7 @@ ApplicationWindow {
                                             previewBackground: win.previewSurface
                                             subtleBorder: win.subtleBorder
                                             mutedText: win.mutedText
-                                            onHovered: backend.selectedIndex = modelData.index
+                                            onHovered: if (!win.scrollHoverLock) backend.selectedIndex = modelData.index
                                             onActivated: backend.selectWorkspace(modelData.trackerId, modelData.name)
                                         }
                                     }
@@ -770,13 +729,13 @@ ApplicationWindow {
                     Item {
                         ColumnLayout {
                             anchors.centerIn: parent
-                            width: Math.min(parent.width - 64, 460)
+                            width: Math.min(parent.width - 64, 420)
                             spacing: 16
 
                             Rectangle {
                                 Layout.alignment: Qt.AlignHCenter
-                                implicitWidth: 72
-                                implicitHeight: 72
+                                implicitWidth: 64
+                                implicitHeight: 64
                                 radius: theme.radius
                                 color: Qt.alpha(theme.accent, 0.14)
                                 border.width: 2
@@ -785,7 +744,7 @@ ApplicationWindow {
                                 Label {
                                     anchors.centerIn: parent
                                     text: "⌖"
-                                    font.pixelSize: 32
+                                    font.pixelSize: 28
                                     color: theme.accent
                                 }
                             }
@@ -794,7 +753,7 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                                 horizontalAlignment: Text.AlignHCenter
                                 text: qsTr("Share a Screen Region")
-                                font.pixelSize: 18
+                                font.pixelSize: 17
                                 font.bold: true
                                 color: theme.foreground
                                 wrapMode: Text.Wrap
@@ -803,7 +762,7 @@ ApplicationWindow {
                             Label {
                                 Layout.fillWidth: true
                                 horizontalAlignment: Text.AlignHCenter
-                                text: qsTr("This picker hides while you drag a rectangle on any display. Press Escape during selection to come back.")
+                                text: qsTr("Drag a rectangle on any display. Press Escape to come back.")
                                 font.pixelSize: 13
                                 color: win.mutedText
                                 wrapMode: Text.Wrap
@@ -851,11 +810,10 @@ ApplicationWindow {
                     color: win.subtleBorder
                 }
 
-                // ── Footer bar ───────────────────────────────────────────────
-                Rectangle {
+                // ── Slim footer bar ──────────────────────────────────────────
+                Item {
                     Layout.fillWidth: true
-                    implicitHeight: 54
-                    color: win.cardSurface
+                    implicitHeight: 50
 
                     RowLayout {
                         anchors.fill: parent
@@ -866,7 +824,7 @@ ApplicationWindow {
                         CheckBox {
                             id: restoreCheck
                             objectName: "restoreTokenCheck"
-                            text: qsTr("Remember this choice")
+                            text: qsTr("Remember choice")
                             checked: backend.allowRestoreToken
                             focusPolicy: Qt.NoFocus
                             Material.roundedScale: theme.radius
@@ -874,22 +832,6 @@ ApplicationWindow {
                         }
 
                         Item { Layout.fillWidth: true }
-
-                        Label {
-                            visible: panel.width >= 760
-                            text: qsTr("Enter share · Tab switch · Esc cancel · F1 shortcuts")
-                            font.pixelSize: 11
-                            color: win.mutedText
-                        }
-
-                        Button {
-                            objectName: "cancelButton"
-                            text: qsTr("Cancel")
-                            flat: true
-                            Material.roundedScale: theme.radius
-                            focusPolicy: Qt.NoFocus
-                            onClicked: backend.cancel()
-                        }
 
                         Button {
                             id: shareButton

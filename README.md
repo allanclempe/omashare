@@ -23,7 +23,7 @@ Omashare speaks `xdg-desktop-portal-hyprland`'s `custom_picker_binary` protocol 
 | `Enter` | Share selected item (or launch region picker) |
 | `Tab` / `Shift+Tab` | Switch category tabs |
 | `Ctrl+1` – `Ctrl+4` | Jump to Windows, Screens, Workspaces, or Region |
-| `Ctrl+F` | Focus window search |
+| `Ctrl+F` / `/` | Focus window search |
 | `Ctrl+G` | Toggle grouped windows filter |
 | `Ctrl+R` | Refresh windows and previews |
 | `F1` / `Ctrl+?` | Show or hide shortcuts |

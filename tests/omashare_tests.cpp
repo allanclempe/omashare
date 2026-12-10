@@ -381,6 +381,11 @@ private slots:
         // Demo has 3 hidden grouped tabs (102, 103, 106).
         QCOMPARE(backend.filteredWindows().size(), 3);
 
+        // Fuzzy subsequence match ("obsdn" -> Obsidian).
+        backend.setSearchQuery("obsdn");
+        QCOMPARE(backend.filteredWindows().size(), 1);
+        QCOMPARE(backend.filteredWindows()[0].toMap().value("handleLo").toUInt(), 106u);
+
         backend.setSearchQuery("scratchpad");
         QCOMPARE(backend.filteredWindows().size(), 1);
         QCOMPARE(backend.filteredWindows()[0].toMap().value("handleLo").toUInt(), 108u);

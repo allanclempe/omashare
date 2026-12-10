@@ -25,13 +25,16 @@ Rectangle {
     readonly property bool hasPreview: previewRevision > 0
     readonly property string encodedKey: encodeURIComponent(item.previewKey || "")
     readonly property string encodedClass: encodeURIComponent(item.windowClass || "")
+    readonly property string titleText: item.title || item.appLabel || ""
+    readonly property string appText: item.appLabel || ""
+    readonly property bool showSubtitle: appText.length > 0 && titleText.toLowerCase().indexOf(appText.toLowerCase()) < 0
 
-    implicitHeight: 222
+    implicitHeight: 196
     radius: theme.radius
     color: selected ? Qt.alpha(theme.accent, theme.light ? 0.14 : 0.16)
-                    : (mouse.containsMouse ? Qt.alpha(theme.foreground, 0.06) : cardBackground)
+                    : (mouse.containsMouse ? Qt.alpha(theme.foreground, 0.05) : cardBackground)
     border.width: selected ? 2 : 1
-    border.color: selected ? theme.accent : (mouse.containsMouse ? Qt.alpha(theme.accent, 0.55) : subtleBorder)
+    border.color: selected ? theme.accent : (mouse.containsMouse ? Qt.alpha(theme.accent, 0.5) : subtleBorder)
 
     Behavior on border.color { ColorAnimation { duration: 100 } }
 
@@ -40,20 +43,16 @@ Rectangle {
         anchors.margins: 8
         spacing: 8
 
-        // Thumbnail preview surface (16:9) with crisp app-icon fallback when
-        // capture is pending or unavailable for a hidden window.
+        // Thumbnail preview surface with crisp app-icon fallback.
         Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
             radius: Math.min(4, theme.radius)
             color: card.previewBackground
-            border.width: 1
-            border.color: Qt.alpha(theme.foreground, 0.08)
             clip: true
 
             Image {
                 anchors.fill: parent
-                anchors.margins: 2
                 visible: card.hasPreview
                 source: card.hasPreview ? ("image://preview/" + card.encodedKey + "?v=" + card.previewRevision) : ""
                 fillMode: Image.PreserveAspectFit
@@ -62,31 +61,18 @@ Rectangle {
                 mipmap: true
             }
 
-            ColumnLayout {
+            Image {
                 anchors.centerIn: parent
                 visible: !card.hasPreview
-                spacing: 6
-
-                Image {
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.preferredWidth: 44
-                    Layout.preferredHeight: 44
-                    source: "image://appicon/" + card.encodedClass
-                    sourceSize.width: 44
-                    sourceSize.height: 44
-                    smooth: true
-                }
-
-                Label {
-                    Layout.alignment: Qt.AlignHCenter
-                    text: card.isHiddenInGroup ? qsTr("Hidden tab") : (card.item.appLabel || "")
-                    font.pixelSize: 11
-                    color: card.mutedText
-                }
+                source: "image://appicon/" + card.encodedClass
+                sourceSize.width: 44
+                sourceSize.height: 44
+                width: 44
+                height: 44
+                smooth: true
             }
 
-            // Tab-group badge (top-left) so grouped and hidden-tab windows are
-            // unmistakable at a glance.
+            // Compact badge only when the window belongs to a Hyprland tab group.
             Rectangle {
                 visible: card.isGrouped
                 anchors.top: parent.top
@@ -94,99 +80,63 @@ Rectangle {
                 anchors.margins: 6
                 radius: Math.min(4, theme.radius)
                 color: card.isHiddenInGroup
-                       ? Qt.alpha(theme.colors.yellow || theme.accent, theme.light ? 0.92 : 0.88)
+                       ? Qt.alpha(theme.colors.yellow || theme.accent, 0.92)
                        : Qt.alpha(theme.accent, 0.92)
-                implicitWidth: groupBadgeRow.implicitWidth + 12
-                implicitHeight: groupBadgeRow.implicitHeight + 6
-
-                RowLayout {
-                    id: groupBadgeRow
-                    anchors.centerIn: parent
-                    spacing: 4
-
-                    Label {
-                        text: card.isHiddenInGroup
-                              ? qsTr("Hidden tab %1/%2").arg(card.item.groupIndex).arg(card.item.groupSize)
-                              : qsTr("Tab %1/%2").arg(card.item.groupIndex).arg(card.item.groupSize)
-                        font.pixelSize: 10
-                        font.bold: true
-                        color: card.isHiddenInGroup ? "#111111" : theme.accentForeground
-                    }
-                }
-            }
-
-            // Floating / Fullscreen badge (top-right).
-            Rectangle {
-                visible: !!card.item.isFullscreen || !!card.item.isFloating
-                anchors.top: parent.top
-                anchors.right: parent.right
-                anchors.margins: 6
-                radius: Math.min(4, theme.radius)
-                color: Qt.alpha(theme.background, 0.84)
-                border.width: 1
-                border.color: Qt.alpha(theme.foreground, 0.2)
-                implicitWidth: stateBadgeLabel.implicitWidth + 10
-                implicitHeight: stateBadgeLabel.implicitHeight + 4
+                implicitWidth: groupBadgeLabel.implicitWidth + 10
+                implicitHeight: groupBadgeLabel.implicitHeight + 4
 
                 Label {
-                    id: stateBadgeLabel
+                    id: groupBadgeLabel
                     anchors.centerIn: parent
-                    text: card.item.isFullscreen ? qsTr("Fullscreen") : qsTr("Floating")
+                    text: card.isHiddenInGroup
+                          ? qsTr("Hidden %1/%2").arg(card.item.groupIndex).arg(card.item.groupSize)
+                          : qsTr("Tab %1/%2").arg(card.item.groupIndex).arg(card.item.groupSize)
                     font.pixelSize: 10
-                    color: theme.foreground
+                    font.bold: true
+                    color: card.isHiddenInGroup ? "#111111" : theme.accentForeground
                 }
             }
         }
 
-        // Metadata footer: icon + app name + readable 2-line title.
-        ColumnLayout {
+        // Quiet footer: app icon + clean title (+ muted app name when distinct).
+        RowLayout {
             Layout.fillWidth: true
-            spacing: 3
+            spacing: 8
 
-            RowLayout {
+            Image {
+                Layout.preferredWidth: 18
+                Layout.preferredHeight: 18
+                source: "image://appicon/" + card.encodedClass
+                sourceSize.width: 24
+                sourceSize.height: 24
+                smooth: true
+            }
+
+            ColumnLayout {
                 Layout.fillWidth: true
-                spacing: 6
-
-                Image {
-                    Layout.preferredWidth: 16
-                    Layout.preferredHeight: 16
-                    source: "image://appicon/" + card.encodedClass
-                    sourceSize.width: 24
-                    sourceSize.height: 24
-                    smooth: true
-                }
+                spacing: 1
 
                 Label {
                     Layout.fillWidth: true
-                    text: card.item.appLabel || ""
-                    font.pixelSize: 11
-                    font.bold: true
-                    color: card.selected ? theme.accent : card.mutedText
+                    text: card.titleText
+                    font.pixelSize: 12
+                    font.weight: Font.Medium
+                    color: theme.foreground
                     horizontalAlignment: Text.AlignLeft
                     elide: Text.ElideRight
                     maximumLineCount: 1
                 }
 
                 Label {
-                    visible: !!(card.item.monitorName)
-                    text: card.item.monitorName || ""
+                    visible: card.showSubtitle
+                    Layout.fillWidth: true
+                    text: card.appText
                     font.pixelSize: 10
                     color: card.mutedText
+                    horizontalAlignment: Text.AlignLeft
+                    elide: Text.ElideRight
+                    maximumLineCount: 1
                 }
-            }
-
-            Label {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 34
-                text: card.item.title || ""
-                font.pixelSize: 12
-                font.weight: Font.Medium
-                color: theme.foreground
-                horizontalAlignment: Text.AlignLeft
-                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-                maximumLineCount: 2
-                elide: Text.ElideRight
-                verticalAlignment: Text.AlignTop
             }
         }
     }
