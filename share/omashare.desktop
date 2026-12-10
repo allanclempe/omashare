@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Omashare
+Name[da]=Omashare
+Comment=Hyprland screen, workspace, and window share picker
+Comment[da]=Skærm-, arbejdsområde- og vinduesvælger til Hyprland
+Exec=omashare
+Icon=omashare
+Terminal=false
+Categories=Utility;
+StartupNotify=false
+NoDisplay=true
