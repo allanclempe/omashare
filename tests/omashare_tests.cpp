@@ -20,7 +20,9 @@
 
 #include "backend.h"
 #include "hyprland_state.h"
+#include "indicator_backend.h"
 #include "preview_capture.h"
+#include "share_session.h"
 #include "theme.h"
 #include "translator.h"
 #include "xdph.h"
@@ -671,6 +673,477 @@ private slots:
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
+    }
+
+    void hyprlandFocusAndHighlightLuaCommands() {
+        QCOMPARE(Hypr::luaQuote("a\"b\\c\nd"), QString("\"a\\\"b\\\\c\\nd\""));
+        QCOMPARE(Hypr::formatAddress(0x10ab), QString("0x10ab"));
+
+        QTemporaryDir dir;
+        QLocalServer server;
+        QVERIFY(server.listen(dir.filePath("hypr.sock")));
+
+        QStringList received;
+        bool specialAlreadyOpen = false;
+        connect(&server, &QLocalServer::newConnection, this, [&] {
+            while (auto *sock = server.nextPendingConnection()) {
+                connect(sock, &QLocalSocket::readyRead, this, [sock, &received, &specialAlreadyOpen] {
+                    const QByteArray cmd = sock->readAll();
+                    received << QString::fromUtf8(cmd);
+                    if (cmd == "j/monitors") {
+                        const QByteArray spec = specialAlreadyOpen ? R"("special:scratchpad")" : R"("")";
+                        sock->write(R"([{"id":0,"name":"DP-3","width":3840,"height":2160,"x":0,"y":0,"scale":1.0,"reserved":[0,26,0,0],"activeWorkspace":{"name":"1"},"specialWorkspace":{"name":)"
+                                    + spec + R"(},"focused":true}])");
+                    } else if (cmd == "j/workspaces") {
+                        sock->write("[]");
+                    } else if (cmd == "j/clients") {
+                        sock->write(R"([{"address":"0x9999","class":"foo","title":"Stale","tags":["omashare-active"]}])");
+                    } else {
+                        sock->write("ok");
+                    }
+                    sock->flush();
+                    sock->disconnectFromServer();
+                });
+            }
+        });
+
+        const QString sockName = server.fullServerName();
+        auto runInWorker = [](auto fn) -> bool {
+            QFutureWatcher<bool> w;
+            QEventLoop loop;
+            QObject::connect(&w, &QFutureWatcher<bool>::finished, &loop, &QEventLoop::quit);
+            w.setFuture(QtConcurrent::run(fn));
+            if (!w.isFinished())
+                loop.exec();
+            return w.result();
+        };
+
+        QVERIFY(runInWorker([sockName] { return Hypr::focusWindow(0x1001, sockName); }));
+        QVERIFY(received.last().contains("hl.dsp.focus({ window = \"address:0x1001\" })"));
+
+        QVERIFY(runInWorker([sockName] { return Hypr::focusWorkspace("2", false, sockName); }));
+        QVERIFY(received.last().contains("hl.dsp.focus({ workspace = \"2\" })"));
+
+        // Special workspace closed -> toggles it open.
+        QVERIFY(runInWorker([sockName] { return Hypr::focusWorkspace("special:scratchpad", true, sockName); }));
+        QVERIFY(received.last().contains("hl.dsp.workspace.toggle_special(\"scratchpad\")"));
+
+        // Special workspace already open on focused monitor -> no toggle_special call.
+        const int beforeCount = received.size();
+        specialAlreadyOpen = true;
+        QVERIFY(runInWorker([sockName] { return Hypr::focusWorkspace("special:scratchpad", true, sockName); }));
+        for (int i = beforeCount; i < received.size(); ++i)
+            QVERIFY(!received[i].contains("toggle_special"));
+
+        QVERIFY(runInWorker([sockName] { return Hypr::focusMonitor("DP-3", sockName); }));
+        QVERIFY(received.last().contains("hl.dsp.focus({ monitor = \"DP-3\" })"));
+
+        received.clear();
+        QVERIFY(runInWorker([sockName] { return Hypr::applyWindowHighlight(0x1001, "#ff4d6d", "#7aa2f7", sockName); }));
+        QCOMPARE(received.size(), 3);
+        QVERIFY(received[0].contains("omashare-active-highlight") && received[0].contains("focus = true")
+                && received[0].contains("rgba(ff4d6dff)") && received[0].contains("border_size = 4"));
+        QVERIFY(received[1].contains("omashare-active-highlight-inactive") && received[1].contains("focus = false"));
+        QVERIFY(received[2].contains("tag = \"+omashare-active\"") && received[2].contains("address:0x1001"));
+
+        received.clear();
+        QVERIFY(runInWorker([sockName] { return Hypr::clearWindowHighlight(0x1001, sockName); }));
+        QVERIFY(received[0].contains("enabled = false"));
+        QVERIFY(received[1].contains("enabled = false"));
+        QVERIFY(received.contains(QStringLiteral("eval hl.dispatch(hl.dsp.window.tag({ tag = \"-omashare-active\", window = \"address:0x1001\" }))")));
+        QVERIFY(received.contains(QStringLiteral("eval hl.dispatch(hl.dsp.window.tag({ tag = \"-omashare-active\", window = \"address:0x9999\" }))")));
+
+        received.clear();
+        QVERIFY(runInWorker([sockName] { return Hypr::setIndicatorNoScreenShare(true, sockName); }));
+        QVERIFY(received.last().contains("omashare-indicator-noshare") && received.last().contains("no_screen_share = true"));
+        QVERIFY(runInWorker([sockName] { return Hypr::setIndicatorNoScreenShare(false, sockName); }));
+        QVERIFY(received.last().contains("omashare-indicator-noshare") && received.last().contains("enabled = false"));
+    }
+
+    void shareSessionPersistsParsesAndStopsStreams() {
+        QTemporaryDir dir;
+        const QString stateFile = dir.filePath("runtime/active.json");
+
+        ShareSession::ActiveShare share;
+        share.type = "window";
+        share.label = "Design Review";
+        share.appLabel = "Chromium";
+        share.windowClass = "chromium";
+        share.windowAddress = 0x557eed287460ull;
+        share.workspaceName = "2";
+        share.monitorName = "DP-3";
+        share.startedAtMs = 1700000000000ll;
+        share.indicatorPid = 0;
+
+        QVERIFY(ShareSession::save(share, stateFile));
+        const auto loaded = ShareSession::load(stateFile);
+        QVERIFY(loaded.has_value());
+        QCOMPARE(loaded->type, share.type);
+        QCOMPARE(loaded->label, share.label);
+        QCOMPARE(loaded->appLabel, share.appLabel);
+        QCOMPARE(loaded->windowAddress, share.windowAddress);
+        QCOMPARE(loaded->workspaceName, share.workspaceName);
+
+        const QByteArray pwDumpJson = R"([
+            {"id":29,"type":"PipeWire:Interface:Node","info":{"state":"suspended","props":{"node.name":"Dummy-Driver"}}},
+            {"id":34,"type":"PipeWire:Interface:Node","info":{"state":"running","props":{"node.name":"xdph-streaming-audio","media.class":"Audio/Source"}}},
+            {"id":105,"type":"PipeWire:Interface:Node","info":{"state":"running","props":{"node.name":"xdph-streaming-12345","media.class":"Video/Source","media.name":"xdph"}}},
+            {"id":108,"type":"PipeWire:Interface:Node","info":{"state":"paused","props":{"node.name":"xdph-streaming-67890","media.class":"Video/Source"}}}
+        ])";
+        const auto streams = ShareSession::parsePortalStreams(pwDumpJson);
+        QCOMPARE(streams.size(), 2);
+        QCOMPARE(streams[0].nodeId, 105u);
+        QCOMPARE(streams[1].nodeId, 108u);
+
+        const QString fakeDump = fakeScript(dir.filePath("pw-dump"), "#!/bin/bash\ncat <<'EOF'\n" + pwDumpJson + "\nEOF\n");
+        const QString destroyedLog = dir.filePath("destroyed.log");
+        const QString fakeCli = fakeScript(dir.filePath("pw-cli"),
+                                           "#!/bin/bash\necho \"$@\" >> '" + destroyedLog.toUtf8() + "'\n");
+
+        const QJsonObject status = ShareSession::buildStatusJson(stateFile, fakeDump);
+        QCOMPARE(status.value("active").toBool(), true);
+        QCOMPARE(status.value("streamCount").toInt(), 2);
+        QCOMPARE(status.value("label").toString(), QString("Design Review"));
+
+        QLocalServer server;
+        QVERIFY(server.listen(dir.filePath("hypr.sock")));
+        connect(&server, &QLocalServer::newConnection, this, [&] {
+            while (auto *sock = server.nextPendingConnection()) {
+                connect(sock, &QLocalSocket::readyRead, this, [sock] {
+                    const QByteArray cmd = sock->readAll();
+                    sock->write(cmd == "j/clients" ? "[]" : "ok");
+                    sock->flush();
+                    sock->disconnectFromServer();
+                });
+            }
+        });
+
+        const QString sockName = server.fullServerName();
+        QFutureWatcher<ShareSession::StopResult> stopWatcher;
+        stopWatcher.setFuture(QtConcurrent::run([stateFile, sockName, fakeDump, fakeCli] {
+            return ShareSession::stopActiveShares(stateFile, sockName, fakeDump, fakeCli);
+        }));
+        QTRY_VERIFY(stopWatcher.isFinished());
+        const auto res = stopWatcher.result();
+        QCOMPARE(res.destroyedStreams, 2);
+        QVERIFY(res.clearedState);
+        QVERIFY(res.clearedHighlight);
+        QVERIFY(!ShareSession::load(stateFile).has_value());
+
+        QFile logFile(destroyedLog);
+        QVERIFY(logFile.open(QIODevice::ReadOnly));
+        const QString logText = QString::fromUtf8(logFile.readAll());
+        QVERIFY(logText.contains("destroy 105"));
+        QVERIFY(logText.contains("destroy 108"));
+    }
+
+    void indicatorComputesPlacementForAllShareTypes() {
+        Hypr::Snapshot snap;
+        // Primary 2x scaled monitor at x=0 (logical 1920x1080) with 26px top bar.
+        Hypr::MonitorInfo m0;
+        m0.id = 0;
+        m0.name = "eDP-1";
+        m0.width = 3840;
+        m0.height = 2160;
+        m0.scale = 2.0;
+        m0.x = 0;
+        m0.y = 0;
+        m0.reservedTop = 26;
+        m0.activeWorkspaceName = "1";
+        m0.focused = true;
+        // Secondary monitor at x=1920 (logical 2560x1440).
+        Hypr::MonitorInfo m1;
+        m1.id = 1;
+        m1.name = "DP-3";
+        m1.width = 2560;
+        m1.height = 1440;
+        m1.scale = 1.0;
+        m1.x = 1920;
+        m1.y = 0;
+        m1.reservedTop = 26;
+        m1.activeWorkspaceName = "2";
+        m1.focused = false;
+        snap.monitors = {m0, m1};
+
+        Hypr::ClientInfo visWin;
+        visWin.address = 0x1001;
+        visWin.title = "Roadmap";
+        visWin.workspaceName = "1";
+        visWin.monitorId = 0;
+        visWin.mapped = true;
+        visWin.hidden = false;
+        visWin.visible = true;
+        visWin.x = 400;
+        visWin.y = 40;
+        visWin.width = 1000;
+        visWin.height = 900;
+
+        Hypr::ClientInfo hiddenTab;
+        hiddenTab.address = 0x1002;
+        hiddenTab.title = "Hidden Tab";
+        hiddenTab.workspaceName = "1";
+        hiddenTab.monitorId = 0;
+        hiddenTab.mapped = true;
+        hiddenTab.hidden = false;
+        hiddenTab.visible = false;
+        hiddenTab.x = 400;
+        hiddenTab.y = 40;
+        hiddenTab.width = 1000;
+        hiddenTab.height = 900;
+
+        Hypr::ClientInfo otherWsWin;
+        otherWsWin.address = 0x2001;
+        otherWsWin.title = "Other WS";
+        otherWsWin.workspaceName = "3";
+        otherWsWin.monitorId = 0;
+        otherWsWin.mapped = true;
+        otherWsWin.visible = true;
+        otherWsWin.x = 0;
+        otherWsWin.y = 26;
+        otherWsWin.width = 1920;
+        otherWsWin.height = 1054;
+        snap.clients = {visWin, hiddenTab, otherWsWin};
+
+        // Visible shared window: hugs top-center of window (400 + (1000 - 300)/2 = 750, y = 40 + 8 = 48).
+        ShareSession::ActiveShare winShare;
+        winShare.type = "window";
+        winShare.windowAddress = 0x1001;
+        winShare.label = "Roadmap";
+        const auto pVis = IndicatorBackend::computePillPlacement(winShare, snap, 300, 36);
+        QVERIFY(!pVis.isAway);
+        QCOMPARE(pVis.monitorName, QString("eDP-1"));
+        QCOMPARE(pVis.x, 750);
+        QCOMPARE(pVis.y, 48);
+
+        // Hidden grouped tab on active workspace -> away, docks top-center of focused monitor below bar.
+        winShare.windowAddress = 0x1002;
+        const auto pHidden = IndicatorBackend::computePillPlacement(winShare, snap, 300, 36);
+        QVERIFY(pHidden.isAway);
+        QCOMPARE(pHidden.monitorName, QString("eDP-1"));
+        QCOMPARE(pHidden.x, (1920 - 300) / 2);
+        QCOMPARE(pHidden.y, 34); // reservedTop(26) + margin(8)
+
+        // Window on inactive workspace -> away with awayWorkspaceName="3".
+        winShare.windowAddress = 0x2001;
+        const auto pOtherWs = IndicatorBackend::computePillPlacement(winShare, snap, 300, 36);
+        QVERIFY(pOtherWs.isAway);
+        QCOMPARE(pOtherWs.awayWorkspaceName, QString("3"));
+
+        // Workspace share active on DP-3 -> not away, docks on DP-3.
+        ShareSession::ActiveShare wsShare;
+        wsShare.type = "workspace";
+        wsShare.workspaceName = "2";
+        const auto pWsActive = IndicatorBackend::computePillPlacement(wsShare, snap, 300, 36);
+        QVERIFY(!pWsActive.isAway);
+        QCOMPARE(pWsActive.monitorName, QString("DP-3"));
+
+        // Workspace share inactive ("4") -> away on focused monitor eDP-1.
+        wsShare.workspaceName = "4";
+        const auto pWsAway = IndicatorBackend::computePillPlacement(wsShare, snap, 300, 36);
+        QVERIFY(pWsAway.isAway);
+        QCOMPARE(pWsAway.monitorName, QString("eDP-1"));
+
+        // Screen share on unfocused DP-3 -> away on focused eDP-1 so user can Jump.
+        ShareSession::ActiveShare scrShare;
+        scrShare.type = "screen";
+        scrShare.monitorName = "DP-3";
+        const auto pScrAway = IndicatorBackend::computePillPlacement(scrShare, snap, 300, 36);
+        QVERIFY(pScrAway.isAway);
+        QCOMPARE(pScrAway.monitorName, QString("eDP-1"));
+
+        // Region share on focused eDP-1 with space above -> sits cleanly above the region.
+        ShareSession::ActiveShare regShare;
+        regShare.type = "region";
+        regShare.monitorName = "eDP-1";
+        regShare.regionX = 200;
+        regShare.regionY = 200;
+        regShare.regionW = 800;
+        regShare.regionH = 500;
+        const auto pReg = IndicatorBackend::computePillPlacement(regShare, snap, 300, 36);
+        QVERIFY(!pReg.isAway);
+        QCOMPARE(pReg.monitorName, QString("eDP-1"));
+        QCOMPARE(pReg.x, 200 + (800 - 300) / 2);
+        QCOMPARE(pReg.y, 200 - 36 - 8);
+    }
+
+    void indicatorTracksEventsAndStopsWhenStreamEnds() {
+        QTemporaryDir dir;
+        const QString stateFile = dir.filePath("active.json");
+        const QString dumpPayload = dir.filePath("pw-dump.json");
+        QVERIFY(write(dumpPayload,
+                      R"([{"id":77,"type":"PipeWire:Interface:Node","info":{"state":"running","props":{"node.name":"xdph-streaming-live","media.class":"Video/Source"}}}])"));
+        const QString fakeDump = fakeScript(dir.filePath("pw-dump"), "#!/bin/bash\ncat '" + dumpPayload.toUtf8() + "'\n");
+        const QString fakeCli = fakeScript(dir.filePath("pw-cli"), "#!/bin/bash\nexit 0\n");
+
+        // Host the mock Hyprland command socket in its own thread so synchronous
+        // QLocalSocket queries from IndicatorBackend receive immediate responses.
+        QAtomicInt highlightApplyCount{0};
+        QAtomicInt serverReady{0};
+        const QString cmdSockPath = dir.filePath("cmd.sock");
+        class MockCmdThread : public QThread {
+        public:
+            QString path;
+            QAtomicInt *count = nullptr;
+            QAtomicInt *ready = nullptr;
+            void run() override {
+                QLocalServer server;
+                if (!server.listen(path))
+                    return;
+                QObject::connect(&server, &QLocalServer::newConnection, &server, [&server, this]() {
+                    while (auto *sock = server.nextPendingConnection()) {
+                        QObject::connect(sock, &QLocalSocket::readyRead, sock, [sock, this]() {
+                            const QByteArray cmd = sock->readAll();
+                            if (cmd.contains("omashare-active-highlight") && cmd.contains("enabled = true"))
+                                count->fetchAndAddRelaxed(1);
+                            if (cmd == "j/monitors")
+                                sock->write(R"([{"id":0,"name":"DP-3","width":1920,"height":1080,"x":0,"y":0,"scale":1.0,"reserved":[0,26,0,0],"activeWorkspace":{"name":"1"},"focused":true}])");
+                            else if (cmd == "j/workspaces" || cmd == "j/clients")
+                                sock->write("[]");
+                            else
+                                sock->write("ok");
+                            sock->flush();
+                            sock->disconnectFromServer();
+                        });
+                        QObject::connect(sock, &QLocalSocket::disconnected, sock, &QObject::deleteLater);
+                    }
+                });
+                ready->storeRelease(1);
+                exec();
+            }
+        } serverThread;
+        serverThread.path = cmdSockPath;
+        serverThread.count = &highlightApplyCount;
+        serverThread.ready = &serverReady;
+        serverThread.start();
+        QTRY_VERIFY(serverReady.loadAcquire() == 1);
+
+        QLocalServer eventServer;
+        QVERIFY(eventServer.listen(dir.filePath("events.sock")));
+
+        ShareSession::ActiveShare share;
+        share.type = "window";
+        share.label = "Editor";
+        share.appLabel = "Zed";
+        share.windowAddress = 0x1003;
+        share.workspaceName = "1";
+        share.monitorName = "DP-3";
+        QVERIFY(ShareSession::save(share, stateFile));
+
+        {
+            IndicatorBackend indicator;
+            indicator.setPathsForTesting(stateFile, cmdSockPath, eventServer.fullServerName(), fakeDump, fakeCli);
+            indicator.setPollIntervalMs(80);
+            indicator.setGracePeriodMs(500);
+
+            QSignalSpy finishedSpy(&indicator, &IndicatorBackend::finished);
+            QVERIFY(indicator.startLive());
+            QTRY_VERIFY(eventServer.hasPendingConnections());
+            QLocalSocket *eventPeer = eventServer.nextPendingConnection();
+            QVERIFY(highlightApplyCount.loadRelaxed() >= 2);
+
+            // Sending configreloaded re-applies the highlight rules.
+            const int beforeReload = highlightApplyCount.loadRelaxed();
+            eventPeer->write("configreloaded>>\n");
+            eventPeer->flush();
+            QTRY_VERIFY(highlightApplyCount.loadRelaxed() > beforeReload);
+
+            // Wait until first live PipeWire poll succeeds, then drop the PipeWire node.
+            QTest::qWait(150);
+            QCOMPARE(finishedSpy.count(), 0);
+            QVERIFY(write(dumpPayload, "[]"));
+            QTRY_COMPARE_WITH_TIMEOUT(finishedSpy.count(), 1, 2000);
+            QVERIFY(!ShareSession::load(stateFile).has_value());
+        }
+
+        serverThread.quit();
+        serverThread.wait();
+    }
+
+    void indicatorWindowLoadsAndRespondsToClicks() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        IndicatorBackend indicator;
+        indicator.loadDemo(true);
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("shareIndicator", &indicator);
+        engine.load(QUrl("qrc:/Indicator.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        auto *jumpBtn = item(window->contentItem(), "jumpButton");
+        auto *stopBtn = item(window->contentItem(), "stopButton");
+        auto *sharingLabel = item(window->contentItem(), "sharingLabel");
+        QVERIFY(jumpBtn);
+        QVERIFY(stopBtn);
+        QVERIFY(sharingLabel);
+        QVERIFY(jumpBtn->isVisible());
+        QCOMPARE(sharingLabel->property("text").toString(), QString("Sharing Chromium"));
+
+        QMetaObject::invokeMethod(jumpBtn, "clicked");
+        QVERIFY(!indicator.isAway());
+        QVERIFY(!jumpBtn->isVisible());
+
+        QSignalSpy finishedSpy(&indicator, &IndicatorBackend::finished);
+        QMetaObject::invokeMethod(stopBtn, "clicked");
+        QCOMPARE(finishedSpy.count(), 1);
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void pluginShareModelNeutralizesMarkupAndParsesState() {
+        const QString jsPath = QFileInfo(QFINDTESTDATA("../plugin/clempe.screen-share/ShareModel.js")).absoluteFilePath();
+        QFile file(jsPath);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QString code = QString::fromUtf8(file.readAll());
+        code.replace(QStringLiteral(".pragma library"), QStringLiteral("// .pragma library"));
+
+        QJSEngine js;
+        const QJSValue evalRes = js.evaluate(code, jsPath);
+        QVERIFY2(!evalRes.isError(), qPrintable(evalRes.toString()));
+
+        const QJSValue neutralize = js.globalObject().property("neutralizeMarkup");
+        QVERIFY(neutralize.isCallable());
+        const QString safe = neutralize.call({QStringLiteral("<img src=\"https://example.invalid/tracker\"><b>Tab</b>\n\x07")}).toString();
+        QVERIFY(!safe.contains('<'));
+        QVERIFY(!safe.contains('>'));
+        QVERIFY(!safe.contains('\n'));
+        QVERIFY(safe.contains(QStringLiteral("Tab")));
+
+        const QJSValue parse = js.globalObject().property("parseShareState");
+        QVERIFY(parse.isCallable());
+        const QJSValue ok = parse.call({QStringLiteral(R"({"type":"window","label":"<b>Docs</b>","appLabel":"Chromium","workspaceName":"2","monitorName":"DP-3"})")});
+        QCOMPARE(ok.property("valid").toBool(), true);
+        QCOMPARE(ok.property("type").toString(), QStringLiteral("window"));
+        QCOMPARE(ok.property("appLabel").toString(), QStringLiteral("Chromium"));
+        QCOMPARE(ok.property("workspaceName").toString(), QStringLiteral("2"));
+
+        const QJSValue badType = parse.call({QStringLiteral(R"({"type":"exec","label":"bad"})")});
+        QCOMPARE(badType.property("valid").toBool(), false);
+
+        const QJSValue oversized = parse.call({QString(20000, 'a')});
+        QCOMPARE(oversized.property("valid").toBool(), false);
+
+        const QJSValue isPortal = js.globalObject().property("isPortalStreamNode");
+        QVERIFY(isPortal.isCallable());
+        QJSValue matchNode = js.newObject();
+        matchNode.setProperty("name", "xdph-streaming-90210");
+        QCOMPARE(isPortal.call({matchNode}).toBool(), true);
+        QJSValue otherNode = js.newObject();
+        otherNode.setProperty("name", "alsa_input.mic");
+        QCOMPARE(isPortal.call({otherNode}).toBool(), false);
     }
 };
 

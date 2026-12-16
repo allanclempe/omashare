@@ -18,7 +18,7 @@ ApplicationWindow {
     Material.background: theme.background
     Material.foreground: theme.foreground
 
-    readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
+    readonly property bool rightToLeft: translator.rightToLeft
     readonly property color cardSurface: theme.colors.lighter_background
                                          || (theme.light ? Qt.darker(theme.background, 1.04) : Qt.lighter(theme.background, 1.20))
     readonly property color previewSurface: theme.light ? Qt.darker(theme.background, 1.08) : Qt.darker(theme.background, 1.24)

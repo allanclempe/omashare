@@ -17,6 +17,7 @@
 class Translator : public QTranslator {
     Q_OBJECT
     Q_PROPERTY(QString language READ language NOTIFY changed)
+    Q_PROPERTY(bool rightToLeft READ rightToLeft NOTIFY changed)
 
 public:
     explicit Translator(const QString &languageFile = {}, const QString &catalogDirectory = ":/i18n",
@@ -24,6 +25,7 @@ public:
     ~Translator() override;
 
     QString language() const;
+    bool rightToLeft() const;
     bool isEmpty() const override;
     QString translate(const char *context, const char *sourceText, const char *disambiguation = nullptr,
                       int n = -1) const override;
@@ -51,6 +53,7 @@ private:
     // while a language switch replaces the catalog on the GUI thread.
     mutable QReadWriteLock m_lock;
     QString m_language;
+    bool m_rightToLeft = false;
     QHash<QString, Entry> m_strings;
     QFileSystemWatcher m_watcher;
     QTimer m_debounce;

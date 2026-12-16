@@ -1,0 +1,273 @@
+#include "share_session.h"
+#include "hyprland_state.h"
+
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QProcess>
+#include <QSaveFile>
+#include <QStandardPaths>
+
+#include <csignal>
+#include <unistd.h>
+
+namespace ShareSession {
+
+namespace {
+
+QString resolvedStatePath(const QString &statePath) {
+    return statePath.isEmpty() ? defaultStatePath() : statePath;
+}
+
+QString resolvedCommand(const QString &overrideCmd, const QString &fallbackName) {
+    if (!overrideCmd.isEmpty())
+        return overrideCmd;
+    return QStandardPaths::findExecutable(fallbackName);
+}
+
+} // namespace
+
+QJsonObject ActiveShare::toJson() const {
+    QJsonObject obj;
+    obj.insert(QStringLiteral("type"), type);
+    obj.insert(QStringLiteral("label"), label);
+    obj.insert(QStringLiteral("appLabel"), appLabel);
+    obj.insert(QStringLiteral("windowClass"), windowClass);
+    if (windowAddress != 0)
+        obj.insert(QStringLiteral("windowAddress"), Hypr::formatAddress(windowAddress));
+    obj.insert(QStringLiteral("workspaceName"), workspaceName);
+    obj.insert(QStringLiteral("isSpecialWorkspace"), isSpecialWorkspace);
+    obj.insert(QStringLiteral("monitorName"), monitorName);
+    if (type == QStringLiteral("region")) {
+        obj.insert(QStringLiteral("regionX"), regionX);
+        obj.insert(QStringLiteral("regionY"), regionY);
+        obj.insert(QStringLiteral("regionW"), regionW);
+        obj.insert(QStringLiteral("regionH"), regionH);
+    }
+    obj.insert(QStringLiteral("startedAtMs"), startedAtMs);
+    if (indicatorPid > 0)
+        obj.insert(QStringLiteral("indicatorPid"), indicatorPid);
+    return obj;
+}
+
+ActiveShare ActiveShare::fromJson(const QJsonObject &obj) {
+    ActiveShare s;
+    s.type = obj.value(QStringLiteral("type")).toString();
+    s.label = obj.value(QStringLiteral("label")).toString();
+    s.appLabel = obj.value(QStringLiteral("appLabel")).toString();
+    s.windowClass = obj.value(QStringLiteral("windowClass")).toString();
+    const QJsonValue addrVal = obj.value(QStringLiteral("windowAddress"));
+    if (addrVal.isString())
+        s.windowAddress = Hypr::parseAddress(addrVal.toString());
+    else if (addrVal.isDouble())
+        s.windowAddress = static_cast<quint64>(addrVal.toInteger(0));
+    s.workspaceName = obj.value(QStringLiteral("workspaceName")).toString();
+    s.isSpecialWorkspace = obj.value(QStringLiteral("isSpecialWorkspace")).toBool(false);
+    s.monitorName = obj.value(QStringLiteral("monitorName")).toString();
+    s.regionX = obj.value(QStringLiteral("regionX")).toInt(0);
+    s.regionY = obj.value(QStringLiteral("regionY")).toInt(0);
+    s.regionW = obj.value(QStringLiteral("regionW")).toInt(0);
+    s.regionH = obj.value(QStringLiteral("regionH")).toInt(0);
+    s.startedAtMs = static_cast<qint64>(obj.value(QStringLiteral("startedAtMs")).toInteger(0));
+    s.indicatorPid = static_cast<qint64>(obj.value(QStringLiteral("indicatorPid")).toInteger(0));
+    return s;
+}
+
+QString defaultStatePath() {
+    QString runtime = qEnvironmentVariable("XDG_RUNTIME_DIR");
+    if (runtime.isEmpty())
+        runtime = QDir::tempPath() + QStringLiteral("/omashare-") + QString::number(static_cast<qulonglong>(::getuid()));
+    return runtime + QStringLiteral("/omashare/active.json");
+}
+
+bool save(const ActiveShare &share, const QString &statePath) {
+    if (!share.isValid())
+        return false;
+    const QString path = resolvedStatePath(statePath);
+    const QFileInfo info(path);
+    if (!QDir().mkpath(info.absolutePath()))
+        return false;
+    QFile::setPermissions(info.absolutePath(),
+                          QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+
+    QSaveFile file(path);
+    file.setDirectWriteFallback(false);
+    if (!file.open(QIODevice::WriteOnly))
+        return false;
+    const QByteArray payload = QJsonDocument(share.toJson()).toJson(QJsonDocument::Compact) + '\n';
+    if (file.write(payload) != payload.size())
+        return false;
+    return file.commit();
+}
+
+std::optional<ActiveShare> load(const QString &statePath) {
+    const QString path = resolvedStatePath(statePath);
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return std::nullopt;
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+    if (!doc.isObject())
+        return std::nullopt;
+    const ActiveShare share = ActiveShare::fromJson(doc.object());
+    if (!share.isValid())
+        return std::nullopt;
+    return share;
+}
+
+bool clear(const QString &statePath) {
+    const QString path = resolvedStatePath(statePath);
+    if (!QFileInfo::exists(path))
+        return false;
+    return QFile::remove(path);
+}
+
+QVector<PortalStream> parsePortalStreams(const QByteArray &pwDumpJson) {
+    QVector<PortalStream> streams;
+    const QJsonDocument doc = QJsonDocument::fromJson(pwDumpJson);
+    if (!doc.isArray())
+        return streams;
+
+    for (const QJsonValue &val : doc.array()) {
+        const QJsonObject obj = val.toObject();
+        if (obj.value(QStringLiteral("type")).toString() != QStringLiteral("PipeWire:Interface:Node"))
+            continue;
+        const quint32 id = static_cast<quint32>(obj.value(QStringLiteral("id")).toInteger(0));
+        if (id == 0)
+            continue;
+        const QJsonObject info = obj.value(QStringLiteral("info")).toObject();
+        const QJsonObject props = info.value(QStringLiteral("props")).toObject();
+        const QString nodeName = props.value(QStringLiteral("node.name")).toString();
+        if (!nodeName.startsWith(QStringLiteral("xdph-streaming-")))
+            continue;
+        const QString mediaClass = props.value(QStringLiteral("media.class")).toString();
+        if (!mediaClass.isEmpty() && !mediaClass.startsWith(QStringLiteral("Video/")))
+            continue;
+
+        PortalStream stream;
+        stream.nodeId = id;
+        stream.nodeName = nodeName;
+        stream.mediaName = props.value(QStringLiteral("media.name")).toString();
+        stream.state = info.value(QStringLiteral("state")).toString();
+        streams.push_back(std::move(stream));
+    }
+    return streams;
+}
+
+QVector<PortalStream> queryActivePortalStreams(const QString &pwDumpCmd) {
+    const QString exe = resolvedCommand(pwDumpCmd, QStringLiteral("pw-dump"));
+    if (exe.isEmpty())
+        return {};
+    QProcess proc;
+    proc.start(exe, {});
+    if (!proc.waitForFinished(2500)) {
+        proc.kill();
+        proc.waitForFinished(500);
+        return {};
+    }
+    if (proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0)
+        return {};
+    return parsePortalStreams(proc.readAllStandardOutput());
+}
+
+bool focusTarget(const ActiveShare &share, const QString &hyprSocketPath) {
+    if (!share.isValid())
+        return false;
+    if (share.type == QStringLiteral("window")) {
+        if (share.windowAddress != 0 && Hypr::focusWindow(share.windowAddress, hyprSocketPath))
+            return true;
+        if (!share.workspaceName.isEmpty())
+            return Hypr::focusWorkspace(share.workspaceName, share.isSpecialWorkspace, hyprSocketPath);
+        return false;
+    }
+    if (share.type == QStringLiteral("workspace")) {
+        if (!share.workspaceName.isEmpty())
+            return Hypr::focusWorkspace(share.workspaceName, share.isSpecialWorkspace, hyprSocketPath);
+        if (!share.monitorName.isEmpty())
+            return Hypr::focusMonitor(share.monitorName, hyprSocketPath);
+        return false;
+    }
+    if (share.type == QStringLiteral("screen") || share.type == QStringLiteral("region")) {
+        if (!share.monitorName.isEmpty())
+            return Hypr::focusMonitor(share.monitorName, hyprSocketPath);
+    }
+    return false;
+}
+
+bool terminateIndicatorProcess(qint64 pid) {
+    const qint64 selfPid = QCoreApplication::applicationPid();
+    if (pid <= 1 || pid == selfPid)
+        return false;
+
+    // Verify the PID still belongs to omashare before signalling it.
+    QFile cmdline(QStringLiteral("/proc/%1/cmdline").arg(pid));
+    if (!cmdline.open(QIODevice::ReadOnly))
+        return false;
+    const QByteArray raw = cmdline.readAll();
+    if (!raw.contains("omashare"))
+        return false;
+
+    return ::kill(static_cast<pid_t>(pid), SIGTERM) == 0;
+}
+
+StopResult stopActiveShares(const QString &statePath, const QString &hyprSocketPath, const QString &pwDumpCmd,
+                            const QString &pwCliCmd) {
+    StopResult result;
+    const auto saved = load(statePath);
+
+    const QVector<PortalStream> streams = queryActivePortalStreams(pwDumpCmd);
+    const QString pwCli = resolvedCommand(pwCliCmd, QStringLiteral("pw-cli"));
+    if (!pwCli.isEmpty()) {
+        for (const PortalStream &stream : streams) {
+            QProcess proc;
+            proc.start(pwCli, {QStringLiteral("destroy"), QString::number(stream.nodeId)});
+            if (proc.waitForFinished(2500) && proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0) {
+                ++result.destroyedStreams;
+            } else {
+                proc.kill();
+                proc.waitForFinished(300);
+            }
+        }
+    }
+
+    const quint64 addr = saved.has_value() ? saved->windowAddress : 0;
+    result.clearedHighlight = Hypr::clearWindowHighlight(addr, hyprSocketPath);
+    Hypr::setIndicatorNoScreenShare(false, hyprSocketPath);
+
+    if (saved.has_value() && saved->indicatorPid > 0)
+        terminateIndicatorProcess(saved->indicatorPid);
+
+    result.clearedState = clear(statePath);
+    return result;
+}
+
+QJsonObject buildStatusJson(const QString &statePath, const QString &pwDumpCmd) {
+    const QVector<PortalStream> streams = queryActivePortalStreams(pwDumpCmd);
+    const auto saved = load(statePath);
+
+    QJsonObject out;
+    out.insert(QStringLiteral("active"), !streams.isEmpty());
+    out.insert(QStringLiteral("streamCount"), static_cast<int>(streams.size()));
+
+    QJsonArray ids;
+    for (const PortalStream &s : streams)
+        ids.push_back(static_cast<qint64>(s.nodeId));
+    out.insert(QStringLiteral("streamNodeIds"), ids);
+
+    if (saved.has_value()) {
+        out.insert(QStringLiteral("share"), saved->toJson());
+        out.insert(QStringLiteral("type"), saved->type);
+        out.insert(QStringLiteral("label"), saved->label);
+        out.insert(QStringLiteral("appLabel"), saved->appLabel);
+        out.insert(QStringLiteral("windowClass"), saved->windowClass);
+        out.insert(QStringLiteral("workspaceName"), saved->workspaceName);
+        out.insert(QStringLiteral("monitorName"), saved->monitorName);
+        out.insert(QStringLiteral("startedAtMs"), saved->startedAtMs);
+    }
+    return out;
+}
+
+} // namespace ShareSession

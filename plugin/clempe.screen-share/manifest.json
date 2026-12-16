@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "clempe.screen-share",
+  "name": "Screen Share",
+  "version": "1.0.0",
+  "author": "clempe",
+  "description": "Shows an active screen-sharing indicator with quick Jump and Stop controls",
+  "kinds": ["bar-widget"],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Screen Share",
+    "description": "Shows when a window, workspace, or display is being shared via xdg-desktop-portal-hyprland",
+    "category": "Tools",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

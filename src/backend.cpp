@@ -1,5 +1,6 @@
 #include "backend.h"
 
+#include <QDateTime>
 #include <QHash>
 #include <QSet>
 #include <QStandardPaths>
@@ -195,6 +196,7 @@ void Backend::loadCatalog(const Hypr::Catalog &catalog, bool allowTokenByDefault
     m_workspaceFilter.clear();
     m_regionErrorKey.clear();
     m_selectionOutput.clear();
+    m_lastCommittedShare = {};
     m_canceled = false;
 
     // Default to Windows tab when windows exist, else Screens.
@@ -418,6 +420,70 @@ void Backend::commitSelection(const Xdph::Selection &selection) {
     if (formatted.isEmpty())
         return;
     m_captureManager->cancel();
+
+    ShareSession::ActiveShare share;
+    share.startedAtMs = QDateTime::currentMSecsSinceEpoch();
+    switch (selection.type) {
+    case Xdph::SelectionType::None:
+        break;
+    case Xdph::SelectionType::Window:
+        share.type = QStringLiteral("window");
+        for (const Hypr::EnrichedWindow &w : m_catalog.windows) {
+            if (w.handleLo == selection.windowHandleLo) {
+                share.windowAddress = w.windowAddress;
+                share.windowClass = w.windowClass;
+                share.appLabel = prettyAppClass(w.windowClass);
+                share.label = w.title.isEmpty() ? share.appLabel : w.title;
+                share.workspaceName = w.workspaceName;
+                share.isSpecialWorkspace = w.isSpecialWorkspace;
+                share.monitorName = w.monitorName;
+                break;
+            }
+        }
+        break;
+    case Xdph::SelectionType::Output:
+        share.type = QStringLiteral("screen");
+        share.monitorName = selection.output;
+        share.label = selection.output;
+        share.appLabel = selection.output;
+        for (const Hypr::EnrichedOutput &o : m_catalog.outputs) {
+            if (o.name == selection.output) {
+                share.label = o.displayName.isEmpty() ? o.name : o.displayName;
+                break;
+            }
+        }
+        break;
+    case Xdph::SelectionType::Workspace:
+        share.type = QStringLiteral("workspace");
+        share.workspaceName = selection.workspaceName;
+        for (const Hypr::EnrichedWorkspace &ws : m_catalog.workspaces) {
+            if ((selection.workspaceId != 0 && ws.trackerId == selection.workspaceId)
+                || (!selection.workspaceName.isEmpty() && ws.name == selection.workspaceName)) {
+                share.workspaceName = ws.name;
+                share.isSpecialWorkspace = ws.isSpecial;
+                share.label = Hypr::workspaceDisplayName(ws.name, ws.isSpecial);
+                if (!ws.outputs.isEmpty())
+                    share.monitorName = ws.outputs.first();
+                break;
+            }
+        }
+        if (share.label.isEmpty()) {
+            share.isSpecialWorkspace = share.workspaceName.startsWith(QStringLiteral("special:"));
+            share.label = Hypr::workspaceDisplayName(share.workspaceName, share.isSpecialWorkspace);
+        }
+        break;
+    case Xdph::SelectionType::Region:
+        share.type = QStringLiteral("region");
+        share.monitorName = selection.output;
+        share.regionX = selection.x;
+        share.regionY = selection.y;
+        share.regionW = selection.width;
+        share.regionH = selection.height;
+        share.label = QStringLiteral("%1 × %2").arg(selection.width).arg(selection.height);
+        break;
+    }
+
+    m_lastCommittedShare = share;
     m_selectionOutput = formatted;
     emit selectionCommitted(formatted);
 }

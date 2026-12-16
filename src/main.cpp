@@ -6,60 +6,235 @@
 #include <QCommandLineParser>
 #include <QGuiApplication>
 #include <QIcon>
+#include <QJsonDocument>
 #include <QKeySequence>
+#include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QScreen>
+#include <QSocketNotifier>
 #include <QTimer>
 #include <QUrl>
 
+#include <csignal>
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include "backend.h"
+#include "hyprland_state.h"
+#include "indicator_backend.h"
 #include "preview_capture.h"
+#include "share_session.h"
 #include "theme.h"
 #include "translator.h"
 
 namespace {
 
+int g_sigFd[2] = {-1, -1};
+
+void handleUnixSignal(int) {
+    if (g_sigFd[0] >= 0) {
+        const char b = 1;
+        const ssize_t ignored = ::write(g_sigFd[0], &b, sizeof(b));
+        (void)ignored;
+    }
+}
+
+void installSignalQuitHandler(QCoreApplication &app) {
+    if (::socketpair(AF_UNIX, SOCK_STREAM, 0, g_sigFd) != 0)
+        return;
+    auto *notifier = new QSocketNotifier(g_sigFd[1], QSocketNotifier::Read, &app);
+    QObject::connect(notifier, &QSocketNotifier::activated, &app, [notifier]() {
+        notifier->setEnabled(false);
+        char b = 0;
+        const ssize_t ignored = ::read(g_sigFd[1], &b, sizeof(b));
+        (void)ignored;
+        QCoreApplication::quit();
+    });
+    std::signal(SIGTERM, handleUnixSignal);
+    std::signal(SIGINT, handleUnixSignal);
+}
+
 bool isHeadlessFlag(int argc, char *argv[]) {
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0
-            || std::strcmp(argv[i], "--version") == 0 || std::strcmp(argv[i], "-v") == 0) {
+            || std::strcmp(argv[i], "--version") == 0 || std::strcmp(argv[i], "-v") == 0
+            || std::strcmp(argv[i], "--stop") == 0 || std::strcmp(argv[i], "--focus-active") == 0
+            || std::strcmp(argv[i], "--status") == 0) {
             return true;
         }
     }
     return false;
 }
 
-QScreen *findTargetScreen(const QString &focusedMonitorName) {
-    if (!focusedMonitorName.isEmpty()) {
+QScreen *findTargetScreen(const QString &monitorName) {
+    if (!monitorName.isEmpty()) {
         for (QScreen *screen : QGuiApplication::screens()) {
-            if (screen && screen->name() == focusedMonitorName)
+            if (screen && screen->name() == monitorName)
                 return screen;
         }
     }
     return QGuiApplication::primaryScreen();
 }
 
+QColor themeRedColor(const Theme &theme) {
+    const QColor red = theme.colors().value(QStringLiteral("red")).value<QColor>();
+    return red.isValid() ? red : QColor(QStringLiteral("#ff4d6d"));
+}
+
+void setupLookCapture(QGuiApplication &app, QQmlApplicationEngine &engine, QQuickWindow *window,
+                      const QString &lookShot) {
+    const QStringList size = qEnvironmentVariable("OMARCHY_LOOK_SIZE").split('x');
+    if (size.size() == 2)
+        window->resize(size[0].toInt(), size[1].toInt());
+    const QStringList keys = qEnvironmentVariable("OMARCHY_LOOK_KEYS").split(' ', Qt::SkipEmptyParts);
+    for (int i = 0; i < keys.size(); ++i) {
+        QTimer::singleShot(800 + i * 300, &app, [&engine, key = QKeySequence(keys[i])] {
+            for (QObject *shortcut : engine.rootObjects().constFirst()->findChildren<QObject *>()) {
+                if (qstrcmp(shortcut->metaObject()->className(), "QQuickShortcut") == 0
+                    && shortcut->property("enabled").toBool()
+                    && QKeySequence(shortcut->property("sequence").toString()) == key) {
+                    QMetaObject::invokeMethod(shortcut, "activated");
+                    break;
+                }
+            }
+        });
+    }
+    const int delay = qEnvironmentVariableIsSet("OMARCHY_LOOK_DELAY_MS")
+        ? qEnvironmentVariableIntValue("OMARCHY_LOOK_DELAY_MS")
+        : 1500;
+    QTimer::singleShot(800 + keys.size() * 300 + delay, &app, [window, lookShot] {
+        window->grabWindow().save(lookShot);
+        QCoreApplication::quit();
+    });
+}
+
+int runIndicatorMode(QGuiApplication &app, bool useDemo, bool demoAway, bool windowed, const QString &lookShot) {
+    installSignalQuitHandler(app);
+    QQuickStyle::setStyle(QStringLiteral("Material"));
+
+    Translator translator;
+    app.installTranslator(&translator);
+
+    Theme theme;
+    IndicatorBackend indicator;
+
+    const bool useLayerShell = app.platformName().startsWith(QStringLiteral("wayland")) && !windowed && lookShot.isEmpty();
+    indicator.setLayerShellMode(useLayerShell);
+
+    auto syncHighlightColors = [&theme, &indicator]() {
+        indicator.setHighlightColors(themeRedColor(theme), theme.accent());
+    };
+    syncHighlightColors();
+    QObject::connect(&theme, &Theme::changed, &indicator, syncHighlightColors);
+
+    const bool loadDemoState = useDemo || (!lookShot.isEmpty() && !ShareSession::load().has_value());
+    if (loadDemoState) {
+        indicator.loadDemo(demoAway);
+    } else if (!indicator.startLive()) {
+        return 0;
+    }
+
+    QQmlApplicationEngine engine;
+    QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
+    engine.rootContext()->setContextProperty(QStringLiteral("translator"), &translator);
+    engine.rootContext()->setContextProperty(QStringLiteral("theme"), &theme);
+    engine.rootContext()->setContextProperty(QStringLiteral("shareIndicator"), &indicator);
+    engine.load(QUrl(QStringLiteral("qrc:/Indicator.qml")));
+    if (engine.rootObjects().isEmpty())
+        return 1;
+
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+    if (!window)
+        return 1;
+
+    if (useLayerShell) {
+        auto *layer = LayerShellQt::Window::get(window);
+        QScreen *currentScreen = findTargetScreen(indicator.targetMonitorName());
+        if (currentScreen)
+            window->setScreen(currentScreen);
+
+        if (layer) {
+            layer->setLayer(LayerShellQt::Window::LayerOverlay);
+            layer->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone);
+            layer->setActivateOnShow(false);
+            layer->setCloseOnDismissed(false);
+            layer->setScope(QStringLiteral("omashare-indicator"));
+            layer->setExclusiveZone(-1);
+            layer->setAnchors(LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorTop
+                                                            | LayerShellQt::Window::AnchorLeft));
+            layer->setDesiredSize(window->size());
+            layer->setMargins(QMargins(indicator.pillX(), indicator.pillY(), 0, 0));
+            if (currentScreen)
+                layer->setScreen(currentScreen);
+            else
+                layer->setWantsToBeOnActiveScreen(true);
+        }
+
+        auto applyPlacement = [window, layer, &indicator, currentScreen]() mutable {
+            if (!layer)
+                return;
+            QScreen *nextScreen = findTargetScreen(indicator.targetMonitorName());
+            const bool screenChanged = nextScreen && nextScreen != currentScreen;
+            const QMargins nextMargins(indicator.pillX(), indicator.pillY(), 0, 0);
+            const QSize nextSize = window->size();
+
+            if (screenChanged && window->isVisible()) {
+                window->hide();
+                currentScreen = nextScreen;
+                window->setScreen(nextScreen);
+                layer->setScreen(nextScreen);
+                layer->setDesiredSize(nextSize);
+                layer->setMargins(nextMargins);
+                window->show();
+                return;
+            }
+            if (screenChanged) {
+                currentScreen = nextScreen;
+                window->setScreen(nextScreen);
+                layer->setScreen(nextScreen);
+            }
+            if (layer->desiredSize() != nextSize)
+                layer->setDesiredSize(nextSize);
+            if (layer->margins() != nextMargins)
+                layer->setMargins(nextMargins);
+            window->requestUpdate();
+        };
+
+        QObject::connect(&indicator, &IndicatorBackend::placementChanged, window, applyPlacement);
+        QObject::connect(window, &QWindow::widthChanged, window, applyPlacement);
+        QObject::connect(window, &QWindow::heightChanged, window, applyPlacement);
+        window->show();
+    }
+
+    if (lookShot.isEmpty()) {
+        QObject::connect(&indicator, &IndicatorBackend::finished, &app, &QCoreApplication::quit);
+    } else {
+        setupLookCapture(app, engine, window, lookShot);
+    }
+
+    return app.exec();
+}
+
 } // namespace
 
 int main(int argc, char *argv[]) {
-    if (isHeadlessFlag(argc, argv) && !qEnvironmentVariableIsSet("QT_QPA_PLATFORM"))
+    if (isHeadlessFlag(argc, argv))
         qputenv("QT_QPA_PLATFORM", "offscreen");
 
     QGuiApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("omashare"));
-    app.setApplicationVersion(QStringLiteral("0.1.0"));
+    app.setApplicationVersion(QStringLiteral("0.2.0"));
     app.setDesktopFileName(QStringLiteral("omashare"));
     app.setWindowIcon(QIcon::fromTheme(QStringLiteral("omashare"), QIcon(QStringLiteral(":/omashare.svg"))));
 
     QCommandLineParser parser;
-    parser.setApplicationDescription(QStringLiteral("Hyprland screen share picker for Omarchy"));
+    parser.setApplicationDescription(QStringLiteral("Hyprland screen share picker and active-share controller for Omarchy"));
     parser.addHelpOption();
     parser.addVersionOption();
 
@@ -69,10 +244,76 @@ int main(int argc, char *argv[]) {
                                QStringLiteral("Populate with synthetic windows, monitors, and workspaces."));
     QCommandLineOption windowedOpt(QStringLiteral("windowed"),
                                    QStringLiteral("Open as a regular window instead of a Wayland layer-shell overlay."));
+    QCommandLineOption indicatorOpt(QStringLiteral("indicator"),
+                                    QStringLiteral("Run the floating active screen-share indicator pill."));
+    QCommandLineOption awayOpt(QStringLiteral("away"),
+                               QStringLiteral("With --indicator --demo, show the away state with Jump button."));
+    QCommandLineOption noFocusOpt(QStringLiteral("no-focus"),
+                                  QStringLiteral("Do not auto-focus the shared target in Hyprland after selection."));
+    QCommandLineOption noIndicatorOpt(QStringLiteral("no-indicator"),
+                                      QStringLiteral("Do not launch the highlight and floating indicator after selection."));
+    QCommandLineOption stopOpt(QStringLiteral("stop"),
+                               QStringLiteral("Stop all active portal screen shares and clear highlights."));
+    QCommandLineOption focusActiveOpt(QStringLiteral("focus-active"),
+                                      QStringLiteral("Jump to the currently shared window, workspace, or display."));
+    QCommandLineOption statusOpt(QStringLiteral("status"),
+                                 QStringLiteral("Report whether a portal screen share is active."));
+    QCommandLineOption jsonOpt(QStringLiteral("json"),
+                               QStringLiteral("Format --status or --stop output as JSON."));
+
     parser.addOption(allowTokenOpt);
     parser.addOption(demoOpt);
     parser.addOption(windowedOpt);
+    parser.addOption(indicatorOpt);
+    parser.addOption(awayOpt);
+    parser.addOption(noFocusOpt);
+    parser.addOption(noIndicatorOpt);
+    parser.addOption(stopOpt);
+    parser.addOption(focusActiveOpt);
+    parser.addOption(statusOpt);
+    parser.addOption(jsonOpt);
     parser.process(app);
+
+    if (parser.isSet(stopOpt)) {
+        const auto res = ShareSession::stopActiveShares();
+        if (parser.isSet(jsonOpt)) {
+            QJsonObject obj;
+            obj.insert(QStringLiteral("destroyedStreams"), res.destroyedStreams);
+            obj.insert(QStringLiteral("clearedState"), res.clearedState);
+            obj.insert(QStringLiteral("clearedHighlight"), res.clearedHighlight);
+            const QByteArray out = QJsonDocument(obj).toJson(QJsonDocument::Compact) + '\n';
+            std::fwrite(out.constData(), 1, static_cast<size_t>(out.size()), stdout);
+        }
+        return 0;
+    }
+
+    if (parser.isSet(focusActiveOpt)) {
+        const auto saved = ShareSession::load();
+        if (!saved.has_value())
+            return 1;
+        return ShareSession::focusTarget(*saved) ? 0 : 1;
+    }
+
+    if (parser.isSet(statusOpt)) {
+        const QJsonObject status = ShareSession::buildStatusJson();
+        const bool active = status.value(QStringLiteral("active")).toBool(false);
+        if (parser.isSet(jsonOpt)) {
+            const QByteArray out = QJsonDocument(status).toJson(QJsonDocument::Compact) + '\n';
+            std::fwrite(out.constData(), 1, static_cast<size_t>(out.size()), stdout);
+            return 0;
+        }
+        const QString label = status.value(QStringLiteral("label")).toString();
+        const QByteArray out = active
+            ? (label.isEmpty() ? QByteArrayLiteral("active\n")
+                               : (QStringLiteral("active: ") + label + QLatin1Char('\n')).toUtf8())
+            : QByteArrayLiteral("inactive\n");
+        std::fwrite(out.constData(), 1, static_cast<size_t>(out.size()), stdout);
+        return active ? 0 : 1;
+    }
+
+    const QString lookShot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT");
+    if (parser.isSet(indicatorOpt))
+        return runIndicatorMode(app, parser.isSet(demoOpt), parser.isSet(awayOpt), parser.isSet(windowedOpt), lookShot);
 
     QQuickStyle::setStyle(QStringLiteral("Material"));
 
@@ -83,7 +324,6 @@ int main(int argc, char *argv[]) {
     auto previewStore = std::make_shared<PreviewStore>();
     Backend backend(previewStore);
 
-    const QString lookShot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT");
     const bool useDemo = parser.isSet(demoOpt)
         || (!lookShot.isEmpty() && !qEnvironmentVariableIsSet("XDPH_WINDOW_SHARING_LIST"));
     const bool useLayerShell = app.platformName().startsWith(QStringLiteral("wayland"))
@@ -141,41 +381,56 @@ int main(int argc, char *argv[]) {
         window->requestActivate();
     });
 
+    const bool autoFocus = !parser.isSet(noFocusOpt);
+    const bool launchIndicator = !parser.isSet(noIndicatorOpt);
+
     if (lookShot.isEmpty()) {
-        QObject::connect(&backend, &Backend::selectionCommitted, &app, [](const QString &line) {
-            const QByteArray bytes = (line + QLatin1Char('\n')).toUtf8();
-            std::fwrite(bytes.constData(), 1, static_cast<size_t>(bytes.size()), stdout);
-            std::fflush(stdout);
-            QCoreApplication::quit();
-        });
+        QObject::connect(&backend, &Backend::selectionCommitted, &app,
+                         [&backend, &theme, window, useDemo, autoFocus, launchIndicator](const QString &line) {
+                             if (!useDemo) {
+                                 window->hide();
+                                 const ShareSession::ActiveShare &share = backend.lastCommittedShare();
+                                 if (share.isValid()) {
+                                     if (const auto previous = ShareSession::load()) {
+                                         if (previous->indicatorPid > 0)
+                                             ShareSession::terminateIndicatorProcess(previous->indicatorPid);
+                                         Hypr::clearWindowHighlight(previous->windowAddress);
+                                     }
+                                     ShareSession::save(share);
+
+                                     if (launchIndicator) {
+                                         Hypr::setIndicatorNoScreenShare(true);
+                                         if (share.type == QStringLiteral("window") && share.windowAddress != 0) {
+                                             Hypr::applyWindowHighlight(
+                                                 share.windowAddress,
+                                                 themeRedColor(theme).name(QColor::HexRgb),
+                                                 theme.accent().name(QColor::HexRgb));
+                                         }
+                                         QProcess indicatorProc;
+                                         indicatorProc.setProgram(QCoreApplication::applicationFilePath());
+                                         indicatorProc.setArguments({QStringLiteral("--indicator")});
+                                         indicatorProc.setStandardInputFile(QProcess::nullDevice());
+                                         indicatorProc.setStandardOutputFile(QProcess::nullDevice());
+                                         indicatorProc.setStandardErrorFile(QProcess::nullDevice());
+                                         indicatorProc.startDetached();
+                                     }
+
+                                     if (autoFocus)
+                                         ShareSession::focusTarget(share);
+                                 }
+                             }
+
+                             const QByteArray bytes = (line + QLatin1Char('\n')).toUtf8();
+                             std::fwrite(bytes.constData(), 1, static_cast<size_t>(bytes.size()), stdout);
+                             std::fflush(stdout);
+                             QCoreApplication::quit();
+                         });
         QObject::connect(&backend, &Backend::canceledChanged, &app, [&backend]() {
             if (backend.canceled())
                 QCoreApplication::quit();
         });
     } else {
-        const QStringList size = qEnvironmentVariable("OMARCHY_LOOK_SIZE").split('x');
-        if (size.size() == 2)
-            window->resize(size[0].toInt(), size[1].toInt());
-        const QStringList keys = qEnvironmentVariable("OMARCHY_LOOK_KEYS").split(' ', Qt::SkipEmptyParts);
-        for (int i = 0; i < keys.size(); ++i) {
-            QTimer::singleShot(800 + i * 300, &app, [&engine, key = QKeySequence(keys[i])] {
-                for (QObject *shortcut : engine.rootObjects().constFirst()->findChildren<QObject *>()) {
-                    if (qstrcmp(shortcut->metaObject()->className(), "QQuickShortcut") == 0
-                        && shortcut->property("enabled").toBool()
-                        && QKeySequence(shortcut->property("sequence").toString()) == key) {
-                        QMetaObject::invokeMethod(shortcut, "activated");
-                        break;
-                    }
-                }
-            });
-        }
-        const int delay = qEnvironmentVariableIsSet("OMARCHY_LOOK_DELAY_MS")
-            ? qEnvironmentVariableIntValue("OMARCHY_LOOK_DELAY_MS")
-            : 1500;
-        QTimer::singleShot(800 + keys.size() * 300 + delay, &app, [window, lookShot] {
-            window->grabWindow().save(lookShot);
-            QCoreApplication::quit();
-        });
+        setupLookCapture(app, engine, window, lookShot);
     }
 
     return app.exec();

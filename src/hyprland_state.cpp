@@ -66,6 +66,20 @@ QString shortOutputName(const MonitorInfo &mon) {
 
 } // namespace
 
+int MonitorInfo::logicalWidth() const {
+    const bool rotated = (transform % 2) == 1;
+    const int rawW = rotated ? height : width;
+    const double s = scale > 0.0 ? scale : 1.0;
+    return std::max(1, static_cast<int>(std::lround(rawW / s)));
+}
+
+int MonitorInfo::logicalHeight() const {
+    const bool rotated = (transform % 2) == 1;
+    const int rawH = rotated ? width : height;
+    const double s = scale > 0.0 ? scale : 1.0;
+    return std::max(1, static_cast<int>(std::lround(rawH / s)));
+}
+
 quint64 parseAddress(const QString &hex) {
     QString s = hex.trimmed();
     if (s.startsWith(QStringLiteral("0x"), Qt::CaseInsensitive))
@@ -89,6 +103,186 @@ QString defaultSocketPath() {
     }
     const QString legacy = QStringLiteral("/tmp/hypr/") + sig + QStringLiteral("/.socket.sock");
     return QFileInfo::exists(legacy) ? legacy : QString();
+}
+
+QString defaultEventSocketPath() {
+    const QString sig = qEnvironmentVariable("HYPRLAND_INSTANCE_SIGNATURE");
+    if (sig.isEmpty() || sig == QStringLiteral("0"))
+        return {};
+    const QString runtime = qEnvironmentVariable("XDG_RUNTIME_DIR");
+    if (!runtime.isEmpty()) {
+        const QString path = runtime + QStringLiteral("/hypr/") + sig + QStringLiteral("/.socket2.sock");
+        if (QFileInfo::exists(path))
+            return path;
+    }
+    const QString legacy = QStringLiteral("/tmp/hypr/") + sig + QStringLiteral("/.socket2.sock");
+    return QFileInfo::exists(legacy) ? legacy : QString();
+}
+
+QByteArray sendCommand(const QByteArray &command, const QString &socketPath) {
+    const QString path = socketPath.isEmpty() ? defaultSocketPath() : socketPath;
+    if (path.isEmpty() || command.isEmpty())
+        return {};
+    return querySocketCommand(path, command);
+}
+
+QString luaQuote(const QString &value) {
+    QString out;
+    out.reserve(value.size() + 2);
+    out += QLatin1Char('"');
+    for (const QChar c : value) {
+        if (c == QLatin1Char('\\'))
+            out += QStringLiteral("\\\\");
+        else if (c == QLatin1Char('"'))
+            out += QStringLiteral("\\\"");
+        else if (c == QLatin1Char('\n'))
+            out += QStringLiteral("\\n");
+        else if (c == QLatin1Char('\r'))
+            out += QStringLiteral("\\r");
+        else if (c.unicode() >= 0x20)
+            out += c;
+    }
+    out += QLatin1Char('"');
+    return out;
+}
+
+QString formatAddress(quint64 address) {
+    return QStringLiteral("0x") + QString::number(address, 16);
+}
+
+bool focusWindow(quint64 address, const QString &socketPath) {
+    if (address == 0)
+        return false;
+    const QString lua = QStringLiteral("eval hl.dispatch(hl.dsp.focus({ window = %1 }))")
+                            .arg(luaQuote(QStringLiteral("address:") + formatAddress(address)));
+    return sendCommand(lua.toUtf8(), socketPath).trimmed() == "ok";
+}
+
+bool focusWorkspace(const QString &name, bool isSpecial, const QString &socketPath) {
+    if (name.isEmpty())
+        return false;
+    if (isSpecial || name.startsWith(QStringLiteral("special:"))) {
+        const QString shortName = name.startsWith(QStringLiteral("special:")) ? name.mid(8) : name;
+        // Avoid toggling a special workspace closed if it is already visible on the focused monitor.
+        const Snapshot snap = queryLiveSnapshot(socketPath);
+        for (const MonitorInfo &m : snap.monitors) {
+            if (m.focused && (m.specialWorkspaceName == name || m.specialWorkspaceName == QStringLiteral("special:") + shortName))
+                return true;
+        }
+        const QString lua = QStringLiteral("eval hl.dispatch(hl.dsp.workspace.toggle_special(%1))").arg(luaQuote(shortName));
+        return sendCommand(lua.toUtf8(), socketPath).trimmed() == "ok";
+    }
+    const QString lua = QStringLiteral("eval hl.dispatch(hl.dsp.focus({ workspace = %1 }))").arg(luaQuote(name));
+    return sendCommand(lua.toUtf8(), socketPath).trimmed() == "ok";
+}
+
+bool focusMonitor(const QString &name, const QString &socketPath) {
+    if (name.isEmpty())
+        return false;
+    const QString lua = QStringLiteral("eval hl.dispatch(hl.dsp.focus({ monitor = %1 }))").arg(luaQuote(name));
+    return sendCommand(lua.toUtf8(), socketPath).trimmed() == "ok";
+}
+
+namespace {
+
+QString toHyprRgba(const QString &hex, const QString &alphaHex, const QString &fallback) {
+    QString clean = hex.trimmed();
+    if (clean.startsWith(QLatin1Char('#')))
+        clean = clean.mid(1);
+    if (clean.size() == 6)
+        return QStringLiteral("rgba(") + clean.toLower() + alphaHex + QLatin1Char(')');
+    if (clean.size() == 8)
+        return QStringLiteral("rgba(") + clean.toLower() + QLatin1Char(')');
+    return fallback;
+}
+
+} // namespace
+
+bool applyWindowHighlight(quint64 address, const QString &activeHex, const QString &secondaryHex,
+                          const QString &socketPath) {
+    if (address == 0)
+        return false;
+
+    const QString c1 = toHyprRgba(activeHex, QStringLiteral("ff"), QStringLiteral("rgba(ff4d6dff)"));
+    const QString c2 = toHyprRgba(secondaryHex, QStringLiteral("ff"), QStringLiteral("rgba(a855f7ff)"));
+    const QString c1Dim = toHyprRgba(activeHex, QStringLiteral("cc"), QStringLiteral("rgba(ff4d6dcc)"));
+    const QString c2Dim = toHyprRgba(secondaryHex, QStringLiteral("cc"), QStringLiteral("rgba(a855f7cc)"));
+
+    const QString ruleActive = QStringLiteral(
+                                   "eval hl.window_rule({ name = \"omashare-active-highlight\", "
+                                   "match = { tag = \"omashare-active\", focus = true }, "
+                                   "border_color = { colors = { %1, %2 }, angle = 45 }, "
+                                   "border_size = 4, enabled = true })")
+                                   .arg(luaQuote(c1), luaQuote(c2));
+    const QString ruleInactive = QStringLiteral(
+                                     "eval hl.window_rule({ name = \"omashare-active-highlight-inactive\", "
+                                     "match = { tag = \"omashare-active\", focus = false }, "
+                                     "border_color = { colors = { %1, %2 }, angle = 45 }, "
+                                     "border_size = 4, enabled = true })")
+                                     .arg(luaQuote(c1Dim), luaQuote(c2Dim));
+    const QString tagCmd = QStringLiteral("eval hl.dispatch(hl.dsp.window.tag({ tag = \"+omashare-active\", window = %1 }))")
+                               .arg(luaQuote(QStringLiteral("address:") + formatAddress(address)));
+
+    const bool ok1 = sendCommand(ruleActive.toUtf8(), socketPath).trimmed() == "ok";
+    const bool ok2 = sendCommand(ruleInactive.toUtf8(), socketPath).trimmed() == "ok";
+    const bool ok3 = sendCommand(tagCmd.toUtf8(), socketPath).trimmed() == "ok";
+    return ok1 && ok2 && ok3;
+}
+
+bool clearWindowHighlight(quint64 address, const QString &socketPath) {
+    bool ok = true;
+    ok = (sendCommand(QByteArrayLiteral("eval hl.window_rule({ name = \"omashare-active-highlight\", enabled = false })"),
+                      socketPath)
+              .trimmed()
+          == "ok")
+        && ok;
+    ok = (sendCommand(
+              QByteArrayLiteral("eval hl.window_rule({ name = \"omashare-active-highlight-inactive\", enabled = false })"),
+              socketPath)
+              .trimmed()
+          == "ok")
+        && ok;
+
+    if (address != 0) {
+        const QString untag = QStringLiteral("eval hl.dispatch(hl.dsp.window.tag({ tag = \"-omashare-active\", window = %1 }))")
+                                  .arg(luaQuote(QStringLiteral("address:") + formatAddress(address)));
+        sendCommand(untag.toUtf8(), socketPath);
+    }
+
+    // Also untag any stale windows carrying `omashare-active` (e.g. if a prior
+    // indicator crashed or a new share replaced an earlier one).
+    const QByteArray clientsRaw = sendCommand(QByteArrayLiteral("j/clients"), socketPath);
+    const QJsonArray arr = QJsonDocument::fromJson(clientsRaw).array();
+    for (const QJsonValue &val : arr) {
+        const QJsonObject obj = val.toObject();
+        const QJsonArray tags = obj.value(QStringLiteral("tags")).toArray();
+        bool hasTag = false;
+        for (const QJsonValue &t : tags) {
+            if (t.toString().startsWith(QStringLiteral("omashare-active"))) {
+                hasTag = true;
+                break;
+            }
+        }
+        if (hasTag) {
+            const quint64 addr = parseAddress(obj.value(QStringLiteral("address")).toString());
+            if (addr != 0 && addr != address) {
+                const QString untag =
+                    QStringLiteral("eval hl.dispatch(hl.dsp.window.tag({ tag = \"-omashare-active\", window = %1 }))")
+                        .arg(luaQuote(QStringLiteral("address:") + formatAddress(addr)));
+                sendCommand(untag.toUtf8(), socketPath);
+            }
+        }
+    }
+    return ok;
+}
+
+bool setIndicatorNoScreenShare(bool enabled, const QString &socketPath) {
+    const QByteArray cmd = enabled
+        ? QByteArrayLiteral("eval hl.layer_rule({ name = \"omashare-indicator-noshare\", "
+                            "match = { namespace = \"^omashare-indicator$\" }, "
+                            "no_screen_share = true, enabled = true })")
+        : QByteArrayLiteral("eval hl.layer_rule({ name = \"omashare-indicator-noshare\", enabled = false })");
+    return sendCommand(cmd, socketPath).trimmed() == "ok";
 }
 
 Snapshot queryLiveSnapshot(const QString &socketPath) {
@@ -127,6 +321,13 @@ Snapshot parseSnapshot(const QByteArray &monitorsJson, const QByteArray &workspa
         m.specialWorkspaceName = obj.value(QStringLiteral("specialWorkspace")).toObject().value(QStringLiteral("name")).toString();
         m.focused = obj.value(QStringLiteral("focused")).toBool(false);
         m.disabled = obj.value(QStringLiteral("disabled")).toBool(false);
+        const QJsonArray resArr = obj.value(QStringLiteral("reserved")).toArray();
+        if (resArr.size() == 4) {
+            m.reservedLeft = resArr[0].toInt(0);
+            m.reservedTop = resArr[1].toInt(0);
+            m.reservedRight = resArr[2].toInt(0);
+            m.reservedBottom = resArr[3].toInt(0);
+        }
         if (!m.name.isEmpty())
             snap.monitors.push_back(std::move(m));
     }
@@ -178,6 +379,11 @@ Snapshot parseSnapshot(const QByteArray &monitorsJson, const QByteArray &workspa
         const QJsonValue fsVal = obj.value(QStringLiteral("fullscreen"));
         c.fullscreen = fsVal.isBool() ? fsVal.toBool() : (fsVal.toInt(0) != 0);
         c.focusHistoryId = obj.value(QStringLiteral("focusHistoryID")).toInt(999999);
+        const QJsonArray atArr = obj.value(QStringLiteral("at")).toArray();
+        if (atArr.size() == 2) {
+            c.x = atArr[0].toInt();
+            c.y = atArr[1].toInt();
+        }
         const QJsonArray sizeArr = obj.value(QStringLiteral("size")).toArray();
         if (sizeArr.size() == 2) {
             c.width = sizeArr[0].toInt();

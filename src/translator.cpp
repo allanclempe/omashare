@@ -27,6 +27,11 @@ QString Translator::language() const {
     return m_language;
 }
 
+bool Translator::rightToLeft() const {
+    QReadLocker locker(&m_lock);
+    return m_rightToLeft;
+}
+
 bool Translator::isEmpty() const {
     QReadLocker locker(&m_lock);
     return m_strings.isEmpty();
@@ -149,14 +154,15 @@ void Translator::reload() {
                 strings.insert(it.key(), {it.value(), code});
     }
 
+    const QLocale locale = formatLocale(language);
     {
         QWriteLocker locker(&m_lock);
         m_language = language;
+        m_rightToLeft = (locale.textDirection() == Qt::RightToLeft);
         m_strings = strings;
     }
     // Dates, numbers, and Qt's own day and month names follow the language
     // too, and right-to-left languages mirror the window.
-    const QLocale locale = formatLocale(language);
     QLocale::setDefault(locale);
     QGuiApplication::setLayoutDirection(locale.textDirection());
     emit changed();

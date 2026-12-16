@@ -13,6 +13,9 @@ Omashare speaks `xdg-desktop-portal-hyprland`'s `custom_picker_binary` protocol 
 - **Instant search & quick filters:** type immediately to filter across window title, app class, workspace, monitor, or `grouped` / `hidden` state, or click workspace/group chips.
 - **Full `xdg-desktop-portal-hyprland` 1.5+ support:** Windows (`window:`), Screens (`screen:` with proportional spatial monitor map), Workspaces (`workspace-id:` with per-workspace window summaries), and Region (`region:` via `slurp -f "%o %X %Y %W %H"`).
 - **Non-blocking Wayland live previews:** captures window, output, and workspace thumbnails off the GUI thread via `ext-image-copy-capture-v1`, `hyprland-toplevel-mapping-v1`, and `hyprland-workspace-image-capture-source-v1`, with per-frame timeouts and crisp desktop-entry app icon fallbacks.
+- **Auto-focus on select:** selecting a window, workspace, or display immediately focuses it in Hyprland (switching workspaces and activating hidden group tabs automatically), matching macOS's screen-sharing handoff.
+- **Active-share window highlight & floating control pill:** tags the shared window (`omashare-active`) with a dynamic 4px glowing border and launches a non-focus-stealing `LayerOverlay` pill (`● Sharing … [Jump] [Stop]`) marked `no_screen_share = true` so remote viewers never see it. When the shared window is visible, the pill hugs its top-center edge; when you switch workspaces or tabs, it docks at top-center with a **Jump** button. Clicking **Stop** cleanly destroys the PipeWire `xdph-streaming-*` stream and clears the highlight.
+- **Omarchy top-bar plugin (`clempe.screen-share`):** event-driven PipeWire bar indicator (`plugin/clempe.screen-share/`) that stays hidden when idle (zero timers or background processes), glows urgent while sharing, opens a popup card with **Jump** and **Stop**, and supports right-click instant stop.
 - **Native Omarchy integration:** follows Omarchy's active theme (dark and light), Hyprland's `decoration:rounding`, and Omarchy's language live.
 
 ## Keyboard Shortcuts
@@ -50,4 +53,21 @@ screencopy {
 
 ```bash
 systemctl --user restart xdg-desktop-portal-hyprland
+```
+
+## Active-Share CLI & Bar Plugin
+
+```bash
+omashare --status [--json]   # Report active PipeWire portal share and target metadata
+omashare --focus-active      # Jump to the currently shared window, workspace, or display
+omashare --stop [--json]     # Destroy active portal streams and clear highlights
+omashare --indicator         # Run the floating indicator pill (spawned automatically on select)
+```
+
+To install the optional Omarchy top-bar widget:
+
+```bash
+mkdir -p ~/.config/omarchy/plugins/clempe.screen-share
+cp -r plugin/clempe.screen-share/* ~/.config/omarchy/plugins/clempe.screen-share/
+omarchy bar put clempe.screen-share --section right
 ```

@@ -2,6 +2,7 @@
 
 #include "hyprland_state.h"
 #include "preview_capture.h"
+#include "share_session.h"
 #include "xdph.h"
 
 #include <QColor>
@@ -92,6 +93,7 @@ public:
     bool regionBusy() const { return m_regionBusy; }
     QString regionErrorKey() const { return m_regionErrorKey; }
     QString selectionOutput() const { return m_selectionOutput; }
+    const ShareSession::ActiveShare &lastCommittedShare() const { return m_lastCommittedShare; }
     bool canceled() const { return m_canceled; }
 
     Q_INVOKABLE void moveSelection(int delta);
@@ -158,5 +160,6 @@ private:
     QTimer m_slurpLaunchTimer;
 
     QString m_selectionOutput;
+    ShareSession::ActiveShare m_lastCommittedShare;
     bool m_canceled = false;
 };

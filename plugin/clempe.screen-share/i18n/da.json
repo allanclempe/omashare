@@ -1,0 +1,15 @@
+{
+  "action.jump": "Gå til",
+  "action.stop": "Stop",
+  "popup.region": "Skærmområde",
+  "popup.sharingUnknown": "Skærmdeling via portal er aktiv",
+  "popup.specialWorkspace": "Special · %1",
+  "popup.streamCount": {
+    "one": "%1 aktiv strøm",
+    "other": "%1 aktive strømme"
+  },
+  "popup.title": "Skærmdeling",
+  "popup.workspace": "Arbejdsområde %1",
+  "tooltip.active": "Skærmdeling aktiv — Klik for styring, højreklik for at stoppe",
+  "tooltip.sharing": "Deler %1 — Klik for styring, højreklik for at stoppe"
+}

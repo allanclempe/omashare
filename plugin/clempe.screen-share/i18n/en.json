@@ -1,0 +1,15 @@
+{
+  "action.jump": "Jump",
+  "action.stop": "Stop",
+  "popup.region": "Screen region",
+  "popup.sharingUnknown": "Portal screen share active",
+  "popup.specialWorkspace": "Special · %1",
+  "popup.streamCount": {
+    "one": "%1 active stream",
+    "other": "%1 active streams"
+  },
+  "popup.title": "Screen Sharing",
+  "popup.workspace": "Workspace %1",
+  "tooltip.active": "Screen sharing active — Click for controls, right-click to stop",
+  "tooltip.sharing": "Sharing %1 — Click for controls, right-click to stop"
+}

@@ -27,6 +27,13 @@ struct MonitorInfo {
     QString specialWorkspaceName;
     bool focused = false;
     bool disabled = false;
+    int reservedLeft = 0;
+    int reservedTop = 0;
+    int reservedRight = 0;
+    int reservedBottom = 0;
+
+    int logicalWidth() const;
+    int logicalHeight() const;
 };
 
 struct WorkspaceInfo {
@@ -58,6 +65,8 @@ struct ClientInfo {
     int width = 0;
     int height = 0;
     QVector<quint64> groupedAddresses;
+    int x = 0;
+    int y = 0;
 };
 
 struct Snapshot {
@@ -137,7 +146,29 @@ Snapshot parseSnapshot(const QByteArray &monitorsJson, const QByteArray &workspa
 // Query the running Hyprland instance via its Unix IPC socket (fast, non-spawning).
 // Returns an empty Snapshot if Hyprland is not running or socketPath is empty/unreachable.
 QString defaultSocketPath();
+QString defaultEventSocketPath();
+QByteArray sendCommand(const QByteArray &command, const QString &socketPath = {});
 Snapshot queryLiveSnapshot(const QString &socketPath = {});
+
+// Escape a string as a double-quoted Lua literal for `hyprctl eval`.
+QString luaQuote(const QString &value);
+
+// Format a 64-bit Hyprland window address as `"0x..."`.
+QString formatAddress(quint64 address);
+
+// Focus a shared window, workspace, or monitor via Hyprland 0.57+ Lua dispatchers.
+bool focusWindow(quint64 address, const QString &socketPath = {});
+bool focusWorkspace(const QString &name, bool isSpecial, const QString &socketPath = {});
+bool focusMonitor(const QString &name, const QString &socketPath = {});
+
+// Highlight (or clear highlight on) the currently shared window using a
+// dedicated Hyprland tag (`omashare-active`) and dynamic Lua window rules.
+bool applyWindowHighlight(quint64 address, const QString &activeHex = {}, const QString &secondaryHex = {},
+                          const QString &socketPath = {});
+bool clearWindowHighlight(quint64 address = 0, const QString &socketPath = {});
+
+// Keep the floating `omashare-indicator` layer surface out of screen/region captures.
+bool setIndicatorNoScreenShare(bool enabled, const QString &socketPath = {});
 
 // Combine XDPH portal lists with Hyprland compositor metadata.
 Catalog buildCatalog(const QVector<Xdph::WindowEntry> &xdphWindows,
