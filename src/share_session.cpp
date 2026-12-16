@@ -12,8 +12,13 @@
 #include <QSaveFile>
 #include <QStandardPaths>
 
+#include <cerrno>
 #include <csignal>
+#include <fcntl.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
 #include <unistd.h>
+#include <vector>
 
 namespace ShareSession {
 
@@ -51,6 +56,7 @@ QJsonObject ActiveShare::toJson() const {
     obj.insert(QStringLiteral("startedAtMs"), startedAtMs);
     if (indicatorPid > 0)
         obj.insert(QStringLiteral("indicatorPid"), indicatorPid);
+    obj.insert(QStringLiteral("autoFocus"), autoFocus);
     return obj;
 }
 
@@ -74,6 +80,7 @@ ActiveShare ActiveShare::fromJson(const QJsonObject &obj) {
     s.regionH = obj.value(QStringLiteral("regionH")).toInt(0);
     s.startedAtMs = static_cast<qint64>(obj.value(QStringLiteral("startedAtMs")).toInteger(0));
     s.indicatorPid = static_cast<qint64>(obj.value(QStringLiteral("indicatorPid")).toInteger(0));
+    s.autoFocus = obj.value(QStringLiteral("autoFocus")).toBool(true);
     return s;
 }
 
@@ -211,6 +218,66 @@ bool terminateIndicatorProcess(qint64 pid) {
         return false;
 
     return ::kill(static_cast<pid_t>(pid), SIGTERM) == 0;
+}
+
+bool spawnDetachedClean(const QString &program, const QStringList &args) {
+    if (program.isEmpty())
+        return false;
+
+    // Prepare argv buffers BEFORE fork() so the child calls only async-signal-safe APIs.
+    std::vector<QByteArray> storage;
+    storage.reserve(static_cast<size_t>(args.size()) + 1);
+    storage.push_back(QFile::encodeName(program));
+    for (const QString &arg : args)
+        storage.push_back(arg.toLocal8Bit());
+
+    std::vector<char *> argv;
+    argv.reserve(storage.size() + 1);
+    for (QByteArray &s : storage)
+        argv.push_back(s.data());
+    argv.push_back(nullptr);
+
+    const pid_t pid = ::fork();
+    if (pid < 0)
+        return false;
+
+    if (pid == 0) {
+        ::setsid();
+        const pid_t grandchild = ::fork();
+        if (grandchild != 0)
+            ::_exit(0);
+
+        const int devnull = ::open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            ::dup2(devnull, STDIN_FILENO);
+            ::dup2(devnull, STDOUT_FILENO);
+            ::dup2(devnull, STDERR_FILENO);
+            if (devnull > STDERR_FILENO)
+                ::close(devnull);
+        }
+
+        // Close every inherited FD >= 3 (including non-CLOEXEC pipes from callers
+        // such as xdg-desktop-portal-hyprland's Hyprutils::OS::CProcess::runSync).
+        bool closedRange = false;
+#ifdef SYS_close_range
+        if (::syscall(SYS_close_range, 3u, ~0u, 0u) == 0)
+            closedRange = true;
+#endif
+        if (!closedRange) {
+            long maxFd = ::sysconf(_SC_OPEN_MAX);
+            if (maxFd < 0 || maxFd > 65536)
+                maxFd = 4096;
+            for (int fd = 3; fd < static_cast<int>(maxFd); ++fd)
+                ::close(fd);
+        }
+
+        ::execv(argv[0], argv.data());
+        ::_exit(127);
+    }
+
+    int status = 0;
+    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    return true;
 }
 
 StopResult stopActiveShares(const QString &statePath, const QString &hyprSocketPath, const QString &pwDumpCmd,

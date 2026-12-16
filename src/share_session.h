@@ -24,6 +24,7 @@ struct ActiveShare {
     int regionH = 0;
     qint64 startedAtMs = 0;
     qint64 indicatorPid = 0;
+    bool autoFocus = true;
 
     bool isValid() const { return !type.isEmpty(); }
     QJsonObject toJson() const;
@@ -62,6 +63,12 @@ bool focusTarget(const ActiveShare &share, const QString &hyprSocketPath = {});
 
 // Terminate an existing omashare indicator process (verified via `/proc/<pid>/cmdline`).
 bool terminateIndicatorProcess(qint64 pid);
+
+// Spawn a fully detached process with stdin/stdout/stderr redirected to `/dev/null`
+// and EVERY inherited file descriptor >= 3 closed (preventing non-CLOEXEC pipes
+// leaked by Hyprutils::OS::CProcess::runSync in xdg-desktop-portal-hyprland from
+// keeping the portal blocked after the picker exits).
+bool spawnDetachedClean(const QString &program, const QStringList &args);
 
 // Stop all active portal shares via `pw-cli destroy`, clear Hyprland highlight/rules,
 // stop any running indicator process (other than self), and remove state file.

@@ -24,6 +24,7 @@ class IndicatorBackend : public QObject {
     Q_PROPERTY(int pillX READ pillX NOTIFY placementChanged)
     Q_PROPERTY(int pillY READ pillY NOTIFY placementChanged)
     Q_PROPERTY(bool layerShellMode READ layerShellMode CONSTANT)
+    Q_PROPERTY(bool streamActive READ streamActive NOTIFY streamActiveChanged)
     Q_PROPERTY(bool demoMode READ demoMode NOTIFY shareChanged)
     Q_PROPERTY(bool stopping READ stopping NOTIFY stoppingChanged)
 
@@ -76,6 +77,7 @@ public:
     int pillX() const { return m_pillX; }
     int pillY() const { return m_pillY; }
     bool demoMode() const { return m_demoMode; }
+    bool streamActive() const { return m_streamActive; }
     bool stopping() const { return m_stopping; }
 
     Q_INVOKABLE void setPillSize(int width, int height);
@@ -86,6 +88,7 @@ public:
 signals:
     void shareChanged();
     void placementChanged();
+    void streamActiveChanged();
     void stoppingChanged();
     void finished();
 
@@ -94,6 +97,7 @@ private:
     void handleEventLine(const QByteArray &line);
     void refreshPlacement();
     void applyHyprlandRules();
+    void activateLiveStream();
     void startPipewireCheck();
     void handlePipewireResult(const QByteArray &stdoutBytes);
     void finishSession();
@@ -134,8 +138,10 @@ private:
     QTimer m_pwPollTimer;
     QTimer m_pwTimeout;
     bool m_sawLiveStream = false;
+    bool m_streamActive = false;
     int m_consecutiveEmptyPolls = 0;
     qint64 m_startedMonotonicMs = 0;
     int m_gracePeriodMs = 15000;
     int m_pollIntervalMs = 1500;
+    int m_startupPollIntervalMs = 100;
 };

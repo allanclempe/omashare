@@ -16,7 +16,10 @@
 #include <QtConcurrent>
 #include <QtTest>
 
+#include <csignal>
 #include <memory>
+#include <poll.h>
+#include <unistd.h>
 
 #include "backend.h"
 #include "hyprland_state.h"
@@ -970,20 +973,24 @@ private slots:
         QTemporaryDir dir;
         const QString stateFile = dir.filePath("active.json");
         const QString dumpPayload = dir.filePath("pw-dump.json");
+        // Start with a suspended (unconnected) node: indicator must stay hidden and
+        // must NOT focus or highlight until the stream actually starts running.
         QVERIFY(write(dumpPayload,
-                      R"([{"id":77,"type":"PipeWire:Interface:Node","info":{"state":"running","props":{"node.name":"xdph-streaming-live","media.class":"Video/Source"}}}])"));
+                      R"([{"id":77,"type":"PipeWire:Interface:Node","info":{"state":"suspended","props":{"node.name":"xdph-streaming-live","media.class":"Video/Source"}}}])"));
         const QString fakeDump = fakeScript(dir.filePath("pw-dump"), "#!/bin/bash\ncat '" + dumpPayload.toUtf8() + "'\n");
         const QString fakeCli = fakeScript(dir.filePath("pw-cli"), "#!/bin/bash\nexit 0\n");
 
         // Host the mock Hyprland command socket in its own thread so synchronous
         // QLocalSocket queries from IndicatorBackend receive immediate responses.
         QAtomicInt highlightApplyCount{0};
+        QAtomicInt focusCount{0};
         QAtomicInt serverReady{0};
         const QString cmdSockPath = dir.filePath("cmd.sock");
         class MockCmdThread : public QThread {
         public:
             QString path;
             QAtomicInt *count = nullptr;
+            QAtomicInt *focus = nullptr;
             QAtomicInt *ready = nullptr;
             void run() override {
                 QLocalServer server;
@@ -995,6 +1002,8 @@ private slots:
                             const QByteArray cmd = sock->readAll();
                             if (cmd.contains("omashare-active-highlight") && cmd.contains("enabled = true"))
                                 count->fetchAndAddRelaxed(1);
+                            if (cmd.contains("hl.dsp.focus"))
+                                focus->fetchAndAddRelaxed(1);
                             if (cmd == "j/monitors")
                                 sock->write(R"([{"id":0,"name":"DP-3","width":1920,"height":1080,"x":0,"y":0,"scale":1.0,"reserved":[0,26,0,0],"activeWorkspace":{"name":"1"},"focused":true}])");
                             else if (cmd == "j/workspaces" || cmd == "j/clients")
@@ -1013,6 +1022,7 @@ private slots:
         } serverThread;
         serverThread.path = cmdSockPath;
         serverThread.count = &highlightApplyCount;
+        serverThread.focus = &focusCount;
         serverThread.ready = &serverReady;
         serverThread.start();
         QTRY_VERIFY(serverReady.loadAcquire() == 1);
@@ -1027,19 +1037,32 @@ private slots:
         share.windowAddress = 0x1003;
         share.workspaceName = "1";
         share.monitorName = "DP-3";
+        share.autoFocus = true;
         QVERIFY(ShareSession::save(share, stateFile));
 
         {
             IndicatorBackend indicator;
             indicator.setPathsForTesting(stateFile, cmdSockPath, eventServer.fullServerName(), fakeDump, fakeCli);
             indicator.setPollIntervalMs(80);
-            indicator.setGracePeriodMs(500);
+            indicator.setGracePeriodMs(2000);
 
             QSignalSpy finishedSpy(&indicator, &IndicatorBackend::finished);
             QVERIFY(indicator.startLive());
             QTRY_VERIFY(eventServer.hasPendingConnections());
             QLocalSocket *eventPeer = eventServer.nextPendingConnection();
+
+            // Suspended stream must NOT trigger focus, highlight, or pill reveal.
+            QTest::qWait(150);
+            QVERIFY(!indicator.streamActive());
+            QCOMPARE(highlightApplyCount.loadRelaxed(), 0);
+            QCOMPARE(focusCount.loadRelaxed(), 0);
+
+            // Once PipeWire reports the stream running, highlight + focus + pill activate.
+            QVERIFY(write(dumpPayload,
+                          R"([{"id":77,"type":"PipeWire:Interface:Node","info":{"state":"running","props":{"node.name":"xdph-streaming-live","media.class":"Video/Source"}}}])"));
+            QTRY_VERIFY_WITH_TIMEOUT(indicator.streamActive(), 1500);
             QVERIFY(highlightApplyCount.loadRelaxed() >= 2);
+            QCOMPARE(focusCount.loadRelaxed(), 1);
 
             // Sending configreloaded re-applies the highlight rules.
             const int beforeReload = highlightApplyCount.loadRelaxed();
@@ -1047,8 +1070,7 @@ private slots:
             eventPeer->flush();
             QTRY_VERIFY(highlightApplyCount.loadRelaxed() > beforeReload);
 
-            // Wait until first live PipeWire poll succeeds, then drop the PipeWire node.
-            QTest::qWait(150);
+            // Dropping the PipeWire node ends the indicator and clears state.
             QCOMPARE(finishedSpy.count(), 0);
             QVERIFY(write(dumpPayload, "[]"));
             QTRY_COMPARE_WITH_TIMEOUT(finishedSpy.count(), 1, 2000);
@@ -1057,6 +1079,42 @@ private slots:
 
         serverThread.quit();
         serverThread.wait();
+    }
+
+    void spawnDetachedCleanClosesInheritedNonCloexecPipes() {
+        QTemporaryDir dir;
+        const QString pidFile = dir.filePath("child.pid");
+
+        // Simulate Hyprutils::OS::CProcess::runSync(), which creates pipes WITHOUT
+        // O_CLOEXEC and leaves the extra write FD >= 3 open across exec().
+        int pipeFds[2] = {-1, -1};
+        QCOMPARE(::pipe(pipeFds), 0);
+        QVERIFY(pipeFds[1] >= 3);
+
+        QVERIFY(ShareSession::spawnDetachedClean(
+            QStringLiteral("/bin/bash"),
+            {QStringLiteral("-c"),
+             QStringLiteral("echo $$ > '%1'; exec sleep 5").arg(pidFile)}));
+
+        // Close parent's write end. If the detached grandchild leaked pipeFds[1],
+        // poll() on pipeFds[0] would block for 5 seconds instead of seeing immediate EOF.
+        ::close(pipeFds[1]);
+
+        struct pollfd pfd{};
+        pfd.fd = pipeFds[0];
+        pfd.events = POLLIN | POLLHUP;
+        const int ready = ::poll(&pfd, 1, 300);
+        ::close(pipeFds[0]);
+        QVERIFY2(ready == 1 && (pfd.revents & POLLHUP), "Detached child leaked non-CLOEXEC pipe FD >= 3");
+
+        // Clean up the test sleep process.
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(pidFile), 1000);
+        QFile f(pidFile);
+        if (f.open(QIODevice::ReadOnly)) {
+            const pid_t childPid = static_cast<pid_t>(f.readAll().trimmed().toLongLong());
+            if (childPid > 1)
+                ::kill(childPid, SIGTERM);
+        }
     }
 
     void indicatorWindowLoadsAndRespondsToClicks() {

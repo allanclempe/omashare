@@ -8,7 +8,6 @@
 #include <QIcon>
 #include <QJsonDocument>
 #include <QKeySequence>
-#include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
@@ -209,7 +208,15 @@ int runIndicatorMode(QGuiApplication &app, bool useDemo, bool demoAway, bool win
         QObject::connect(&indicator, &IndicatorBackend::placementChanged, window, applyPlacement);
         QObject::connect(window, &QWindow::widthChanged, window, applyPlacement);
         QObject::connect(window, &QWindow::heightChanged, window, applyPlacement);
-        window->show();
+
+        auto showWhenActive = [window, &indicator, applyPlacement]() mutable {
+            if (indicator.streamActive() && !window->isVisible()) {
+                applyPlacement();
+                window->show();
+            }
+        };
+        QObject::connect(&indicator, &IndicatorBackend::streamActiveChanged, window, showWhenActive);
+        showWhenActive();
     }
 
     if (lookShot.isEmpty()) {
@@ -386,10 +393,11 @@ int main(int argc, char *argv[]) {
 
     if (lookShot.isEmpty()) {
         QObject::connect(&backend, &Backend::selectionCommitted, &app,
-                         [&backend, &theme, window, useDemo, autoFocus, launchIndicator](const QString &line) {
+                         [&backend, window, useDemo, autoFocus, launchIndicator](const QString &line) {
                              if (!useDemo) {
                                  window->hide();
-                                 const ShareSession::ActiveShare &share = backend.lastCommittedShare();
+                                 ShareSession::ActiveShare share = backend.lastCommittedShare();
+                                 share.autoFocus = autoFocus;
                                  if (share.isValid()) {
                                      if (const auto previous = ShareSession::load()) {
                                          if (previous->indicatorPid > 0)
@@ -399,24 +407,16 @@ int main(int argc, char *argv[]) {
                                      ShareSession::save(share);
 
                                      if (launchIndicator) {
-                                         Hypr::setIndicatorNoScreenShare(true);
-                                         if (share.type == QStringLiteral("window") && share.windowAddress != 0) {
-                                             Hypr::applyWindowHighlight(
-                                                 share.windowAddress,
-                                                 themeRedColor(theme).name(QColor::HexRgb),
-                                                 theme.accent().name(QColor::HexRgb));
-                                         }
-                                         QProcess indicatorProc;
-                                         indicatorProc.setProgram(QCoreApplication::applicationFilePath());
-                                         indicatorProc.setArguments({QStringLiteral("--indicator")});
-                                         indicatorProc.setStandardInputFile(QProcess::nullDevice());
-                                         indicatorProc.setStandardOutputFile(QProcess::nullDevice());
-                                         indicatorProc.setStandardErrorFile(QProcess::nullDevice());
-                                         indicatorProc.startDetached();
-                                     }
-
-                                     if (autoFocus)
+                                         // Close all inherited FDs >= 3 (including pipes leaked by
+                                         // xdg-desktop-portal-hyprland's Hyprutils::CProcess::runSync)
+                                         // so the portal receives our stdout EOF immediately.
+                                         // Focus, highlight, and the pill activate once the real
+                                         // PipeWire stream starts running.
+                                         ShareSession::spawnDetachedClean(QCoreApplication::applicationFilePath(),
+                                                                          {QStringLiteral("--indicator")});
+                                     } else if (autoFocus) {
                                          ShareSession::focusTarget(share);
+                                     }
                                  }
                              }
 

@@ -273,7 +273,7 @@ void IndicatorBackend::setHighlightColors(const QColor &primary, const QColor &s
         return;
     m_primaryHighlightHex = p;
     m_secondaryHighlightHex = s;
-    if (!m_demoMode && m_share.isValid() && !m_stopping)
+    if (!m_demoMode && m_streamActive && m_share.isValid() && !m_stopping)
         applyHyprlandRules();
 }
 
@@ -289,7 +289,8 @@ void IndicatorBackend::setPathsForTesting(const QString &statePath, const QStrin
 
 void IndicatorBackend::setPollIntervalMs(int ms) {
     m_pollIntervalMs = std::max(50, ms);
-    m_pwPollTimer.setInterval(m_pollIntervalMs);
+    m_startupPollIntervalMs = std::min(m_startupPollIntervalMs, m_pollIntervalMs);
+    m_pwPollTimer.setInterval(m_streamActive ? m_pollIntervalMs : m_startupPollIntervalMs);
 }
 
 bool IndicatorBackend::startLive(const std::optional<ShareSession::ActiveShare> &explicitShare) {
@@ -297,6 +298,7 @@ bool IndicatorBackend::startLive(const std::optional<ShareSession::ActiveShare> 
     m_stopping = false;
     m_cleanedUp = false;
     m_sawLiveStream = false;
+    m_streamActive = false;
     m_consecutiveEmptyPolls = 0;
     m_startedMonotonicMs = QDateTime::currentMSecsSinceEpoch();
 
@@ -312,12 +314,12 @@ bool IndicatorBackend::startLive(const std::optional<ShareSession::ActiveShare> 
 
     m_liveTitle = m_share.label;
     emit shareChanged();
+    emit streamActiveChanged();
 
-    applyHyprlandRules();
-    refreshPlacement();
+    // Wait for PipeWire's `xdph-streaming-*` stream to actually start running before
+    // focusing the target, applying the highlight border, and revealing the pill.
     connectEvents();
-
-    m_geometryFallback.start();
+    m_pwPollTimer.setInterval(m_startupPollIntervalMs);
     m_pwPollTimer.start();
     startPipewireCheck();
     return true;
@@ -326,6 +328,7 @@ bool IndicatorBackend::startLive(const std::optional<ShareSession::ActiveShare> 
 void IndicatorBackend::loadDemo(bool away) {
     m_demoMode = true;
     m_stopping = false;
+    m_streamActive = true;
     m_share = ShareSession::ActiveShare{};
     m_share.type = QStringLiteral("window");
     m_share.label = QStringLiteral("Design Review — Roadmap Board");
@@ -343,6 +346,7 @@ void IndicatorBackend::loadDemo(bool away) {
     m_pillX = 20;
     m_pillY = 36;
     emit shareChanged();
+    emit streamActiveChanged();
     emit placementChanged();
 }
 
@@ -357,8 +361,10 @@ void IndicatorBackend::cleanupIfOwner() {
     if (!stillOwner)
         return;
 
-    Hypr::clearWindowHighlight(m_share.windowAddress, m_hyprSocketPath);
-    Hypr::setIndicatorNoScreenShare(false, m_hyprSocketPath);
+    if (m_sawLiveStream) {
+        Hypr::clearWindowHighlight(m_share.windowAddress, m_hyprSocketPath);
+        Hypr::setIndicatorNoScreenShare(false, m_hyprSocketPath);
+    }
     ShareSession::clear(m_statePath);
 }
 
@@ -454,8 +460,10 @@ void IndicatorBackend::handleEventLine(const QByteArray &line) {
     const QByteArray payload = line.mid(sep + 2);
 
     if (name == "configreloaded") {
-        applyHyprlandRules();
-        m_geometryDebounce.start();
+        if (m_streamActive) {
+            applyHyprlandRules();
+            m_geometryDebounce.start();
+        }
         return;
     }
     if (name == "screencast") {
@@ -467,7 +475,7 @@ void IndicatorBackend::handleEventLine(const QByteArray &line) {
         if (closedAddr == m_share.windowAddress)
             startPipewireCheck();
     }
-    if (isGeometryEvent(name))
+    if (m_streamActive && isGeometryEvent(name))
         m_geometryDebounce.start();
 }
 
@@ -510,6 +518,23 @@ void IndicatorBackend::applyHyprlandRules() {
     }
 }
 
+void IndicatorBackend::activateLiveStream() {
+    if (m_streamActive || m_stopping)
+        return;
+    m_sawLiveStream = true;
+    m_streamActive = true;
+    m_consecutiveEmptyPolls = 0;
+
+    applyHyprlandRules();
+    if (m_share.autoFocus)
+        ShareSession::focusTarget(m_share, m_hyprSocketPath);
+    refreshPlacement();
+
+    m_pwPollTimer.setInterval(m_pollIntervalMs);
+    m_geometryFallback.start();
+    emit streamActiveChanged();
+}
+
 void IndicatorBackend::startPipewireCheck() {
     if (m_demoMode || m_stopping || m_pwProcess.state() != QProcess::NotRunning)
         return;
@@ -524,21 +549,32 @@ void IndicatorBackend::handlePipewireResult(const QByteArray &stdoutBytes) {
     if (m_demoMode || m_stopping)
         return;
     const auto streams = ShareSession::parsePortalStreams(stdoutBytes);
-    if (!streams.isEmpty()) {
-        m_sawLiveStream = true;
-        m_consecutiveEmptyPolls = 0;
-        return;
-    }
 
-    if (m_sawLiveStream) {
-        ++m_consecutiveEmptyPolls;
-        if (m_consecutiveEmptyPolls >= 2)
+    if (!m_streamActive) {
+        bool runningOrIdle = false;
+        for (const ShareSession::PortalStream &s : streams) {
+            if (s.state.isEmpty() || s.state == QStringLiteral("running") || s.state == QStringLiteral("idle")) {
+                runningOrIdle = true;
+                break;
+            }
+        }
+        if (runningOrIdle) {
+            activateLiveStream();
+            return;
+        }
+        const qint64 elapsed = QDateTime::currentMSecsSinceEpoch() - m_startedMonotonicMs;
+        if (elapsed >= m_gracePeriodMs)
             finishSession();
         return;
     }
 
-    const qint64 elapsed = QDateTime::currentMSecsSinceEpoch() - m_startedMonotonicMs;
-    if (elapsed >= m_gracePeriodMs)
+    if (!streams.isEmpty()) {
+        m_consecutiveEmptyPolls = 0;
+        return;
+    }
+
+    ++m_consecutiveEmptyPolls;
+    if (m_consecutiveEmptyPolls >= 2)
         finishSession();
 }
 

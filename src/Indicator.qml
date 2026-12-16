@@ -5,7 +5,7 @@ import QtQuick.Layouts
 
 Window {
     id: root
-    visible: !shareIndicator.layerShellMode
+    visible: !shareIndicator.layerShellMode && shareIndicator.streamActive
     color: "transparent"
     flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
     title: qsTr("Screen Sharing")
