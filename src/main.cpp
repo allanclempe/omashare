@@ -322,6 +322,7 @@ int main(int argc, char *argv[]) {
     if (parser.isSet(indicatorOpt))
         return runIndicatorMode(app, parser.isSet(demoOpt), parser.isSet(awayOpt), parser.isSet(windowedOpt), lookShot);
 
+    installSignalQuitHandler(app);
     QQuickStyle::setStyle(QStringLiteral("Material"));
 
     Translator translator;

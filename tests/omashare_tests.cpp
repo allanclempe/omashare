@@ -425,6 +425,52 @@ private slots:
         QVERIFY(!backend.regionBusy());
     }
 
+    void regionSelectionDoesNotBlockSlurpOnStdin() {
+        // Real slurp checks `!isatty(STDIN_FILENO)` and reads stdin until EOF for
+        // predefined selection boxes before opening its Wayland overlay. If omashare
+        // leaves QProcess's default stdin pipe open, slurp blocks forever in read(0).
+        Hypr::Catalog catalog;
+        Hypr::EnrichedOutput mon;
+        mon.name = QStringLiteral("DP-3");
+        mon.width = 3840;
+        mon.height = 2160;
+        mon.focused = true;
+        catalog.outputs.push_back(mon);
+
+        Backend backend;
+        backend.loadCatalog(catalog, true, false, false);
+        backend.setRegionDelayMs(0);
+
+        QTemporaryDir dir;
+        const QString stdinReadingSlurp = fakeScript(
+            dir.filePath("slurp-stdin-ok"),
+            "#!/bin/bash\n"
+            "if [ ! -t 0 ]; then\n"
+            "  cat >/dev/null\n"
+            "fi\n"
+            "echo 'DP-3 100 200 1280 720'\n");
+        backend.setSlurpCommand(stdinReadingSlurp, {});
+        QSignalSpy committed(&backend, &Backend::selectionCommitted);
+        backend.startRegionSelection();
+        QTRY_COMPARE_WITH_TIMEOUT(committed.count(), 1, 1500);
+        QCOMPARE(backend.selectionOutput(), QString("[SELECTION]r/region:DP-3@100,200,1280,720"));
+        QVERIFY(!backend.regionBusy());
+
+        const QString stdinReadingCancel = fakeScript(
+            dir.filePath("slurp-stdin-cancel"),
+            "#!/bin/bash\n"
+            "if [ ! -t 0 ]; then\n"
+            "  cat >/dev/null\n"
+            "fi\n"
+            "exit 1\n");
+        backend.setSlurpCommand(stdinReadingCancel, {});
+        QSignalSpy restoreSpy(&backend, &Backend::restoreWindowAfterRegion);
+        backend.startRegionSelection();
+        QTRY_COMPARE_WITH_TIMEOUT(restoreSpy.count(), 1, 1500);
+        QVERIFY(!backend.regionBusy());
+        QVERIFY(backend.regionErrorKey().isEmpty());
+    }
+
     void themeFallsBack() {
         QTemporaryDir dir;
         Theme theme(dir.path());

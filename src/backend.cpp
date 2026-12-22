@@ -120,8 +120,8 @@ Backend::Backend(std::shared_ptr<PreviewStore> previewStore, QObject *parent)
                 emit restoreWindowAfterRegion();
             });
 
-    connect(&m_slurpProcess, &QProcess::errorOccurred, this, [this](QProcess::ProcessError) {
-        if (!m_regionBusy)
+    connect(&m_slurpProcess, &QProcess::errorOccurred, this, [this](QProcess::ProcessError err) {
+        if (!m_regionBusy || err != QProcess::FailedToStart)
             return;
         m_regionBusy = false;
         m_regionErrorKey = QStringLiteral("missing");
@@ -385,10 +385,14 @@ void Backend::launchSlurpProcess() {
     const QString exe = m_slurpCommand.isEmpty() ? QStandardPaths::findExecutable(QStringLiteral("slurp")) : m_slurpCommand;
     const QStringList args = m_slurpCommand.isEmpty() ? QStringList{QStringLiteral("-f"), QStringLiteral("%o %X %Y %W %H")}
                                                       : m_slurpArgs;
-    m_slurpProcess.start(exe, args);
+    // slurp reads stdin until EOF for predefined boxes whenever stdin is not a TTY;
+    // leaving QProcess's default write pipe open hangs slurp before it ever opens its overlay.
+    m_slurpProcess.setStandardInputFile(QProcess::nullDevice());
+    m_slurpProcess.start(exe, args, QIODeviceBase::ReadOnly);
 }
 
 void Backend::cancel() {
+    m_slurpLaunchTimer.stop();
     m_captureManager->cancel();
     if (!m_canceled) {
         m_canceled = true;
