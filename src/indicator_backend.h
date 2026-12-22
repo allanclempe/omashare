@@ -56,6 +56,7 @@ public:
     void setPathsForTesting(const QString &statePath, const QString &hyprSocketPath,
                             const QString &hyprEventSocketPath, const QString &pwDumpCmd, const QString &pwCliCmd);
     void setGracePeriodMs(int ms) { m_gracePeriodMs = ms; }
+    void setEmptyGraceMs(int ms) { m_emptyGraceMs = std::max(0, ms); }
     void setPollIntervalMs(int ms);
 
     // Start tracking an active share loaded from statePath (or explicit share).
@@ -140,8 +141,10 @@ private:
     bool m_sawLiveStream = false;
     bool m_streamActive = false;
     int m_consecutiveEmptyPolls = 0;
+    qint64 m_emptySinceMs = 0;
     qint64 m_startedMonotonicMs = 0;
-    int m_gracePeriodMs = 15000;
+    int m_gracePeriodMs = 45000;
+    int m_emptyGraceMs = 3000;
     int m_pollIntervalMs = 1500;
     int m_startupPollIntervalMs = 100;
 };

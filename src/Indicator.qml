@@ -5,7 +5,7 @@ import QtQuick.Layouts
 
 Window {
     id: root
-    visible: !shareIndicator.layerShellMode && shareIndicator.streamActive
+    visible: false
     color: "transparent"
     flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
     title: qsTr("Screen Sharing")
@@ -65,7 +65,19 @@ Window {
         }
     }
 
-    Component.onCompleted: syncPillSize()
+    Component.onCompleted: {
+        syncPillSize()
+        if (!shareIndicator.layerShellMode)
+            root.visible = shareIndicator.streamActive
+    }
+
+    Connections {
+        target: shareIndicator
+        function onStreamActiveChanged() {
+            if (!shareIndicator.layerShellMode)
+                root.visible = shareIndicator.streamActive
+        }
+    }
 
     Shortcut {
         sequence: "A"

@@ -1034,6 +1034,10 @@ private slots:
         const QString cmdSockPath = dir.filePath("cmd.sock");
         class MockCmdThread : public QThread {
         public:
+            ~MockCmdThread() override {
+                quit();
+                wait();
+            }
             QString path;
             QAtomicInt *count = nullptr;
             QAtomicInt *focus = nullptr;
@@ -1091,6 +1095,7 @@ private slots:
             indicator.setPathsForTesting(stateFile, cmdSockPath, eventServer.fullServerName(), fakeDump, fakeCli);
             indicator.setPollIntervalMs(80);
             indicator.setGracePeriodMs(2000);
+            indicator.setEmptyGraceMs(200);
 
             QSignalSpy finishedSpy(&indicator, &IndicatorBackend::finished);
             QVERIFY(indicator.startLive());
@@ -1118,6 +1123,168 @@ private slots:
 
             // Dropping the PipeWire node ends the indicator and clears state.
             QCOMPARE(finishedSpy.count(), 0);
+            QVERIFY(write(dumpPayload, "[]"));
+            QTRY_COMPARE_WITH_TIMEOUT(finishedSpy.count(), 1, 2000);
+            QVERIFY(!ShareSession::load(stateFile).has_value());
+        }
+
+        serverThread.quit();
+        serverThread.wait();
+    }
+
+    void hyprlandBuildCatalogUsesCanonicalClientAddress() {
+        // xdg-desktop-portal-hyprland 1.5 puts its own internal toplevel handle pointer
+        // (from xdph's heap) in [HA>], which differs from Hyprland's client->address.
+        // Matching by class+title must replace w.windowAddress with Hyprland's canonical
+        // client address so focus, highlight, and pill tracking target the real window.
+        const QByteArray monitorsJson = R"([
+            {"id":1,"name":"DP-3","description":"Monitor","model":"Monitor",
+             "width":3840,"height":2160,"x":0,"y":0,"scale":1.0,"refreshRate":60.0,"transform":0,
+             "activeWorkspace":{"id":2,"name":"2"},"specialWorkspace":{"name":""},"focused":true,"disabled":false}
+        ])";
+        const QByteArray workspacesJson = R"([
+            {"id":2,"type":"normal","name":"2","monitor":"DP-3","monitorID":1,"windows":1},
+            {"id":3,"type":"normal","name":"3","monitor":"DP-3","monitorID":1,"windows":1}
+        ])";
+        const QByteArray clientsJson = R"([
+            {"address":"0x56416ceac760","class":"brave-browser","title":"Pull Request #93 - Brave",
+             "workspace":{"id":2,"name":"2","type":"normal"},"monitor":1,"at":[0,26],"size":[1920,1054],
+             "floating":false,"fullscreen":0,"mapped":true,"hidden":false,"visible":true,"grouped":[],"focusHistoryID":0},
+            {"address":"0x56416ca22c00","class":"md.obsidian.Obsidian","title":"Goals - Obsidian",
+             "workspace":{"id":3,"name":"3","type":"normal"},"monitor":1,"at":[0,26],"size":[1920,1054],
+             "floating":false,"fullscreen":0,"mapped":true,"hidden":false,"visible":true,"grouped":[],"focusHistoryID":1}
+        ])";
+
+        const Hypr::Snapshot snap = Hypr::parseSnapshot(monitorsJson, workspacesJson, clientsJson);
+        const QVector<Xdph::WindowEntry> xdphWindows{
+            // Non-zero xdph heap pointer (does not match Hyprland's 0x5641... heap):
+            {0x095d4be0u, "brave-browser", "Pull Request #93 - Brave", 0x55ac095d4be0ull},
+            // Truncated lower-32-bit Hyprland address:
+            {0x6ca22c00u, "md.obsidian.Obsidian", "Goals - Obsidian", 0x6ca22c00ull},
+        };
+
+        const Hypr::Catalog catalog = Hypr::buildCatalog(xdphWindows, {}, {}, snap);
+        QCOMPARE(catalog.windows.size(), 2);
+        QCOMPARE(catalog.windows[0].windowAddress, 0x56416ceac760ull);
+        QCOMPARE(catalog.windows[1].windowAddress, 0x56416ca22c00ull);
+    }
+
+    void indicatorSurvivesTransientBrowserSessionHandoff() {
+        // Chromium/Brave opens an initial portal session to obtain a restore token,
+        // destroys that stream immediately, and starts the real sharing session with
+        // the restore token. Rapid empty polls during that handoff must NOT kill the
+        // indicator, and focus/highlight must be re-applied once the second stream starts.
+        QTemporaryDir dir;
+        const QString stateFile = dir.filePath("active.json");
+        const QString dumpPayload = dir.filePath("pw-dump.json");
+        QVERIFY(write(dumpPayload,
+                      R"([{"id":100,"type":"PipeWire:Interface:Node","info":{"state":"running","props":{"node.name":"xdph-streaming-100","media.class":"Video/Source"}}}])"));
+        const QString fakeDump = fakeScript(dir.filePath("pw-dump"), "#!/bin/bash\ncat '" + dumpPayload.toUtf8() + "'\n");
+        const QString fakeCli = fakeScript(dir.filePath("pw-cli"), "#!/bin/bash\nexit 0\n");
+
+        QAtomicInt highlightApplyCount{0};
+        QAtomicInt focusCount{0};
+        QAtomicInt serverReady{0};
+        const QString cmdSockPath = dir.filePath("cmd.sock");
+        class MockCmdThread : public QThread {
+        public:
+            ~MockCmdThread() override {
+                quit();
+                wait();
+            }
+            QString path;
+            QAtomicInt *count = nullptr;
+            QAtomicInt *focus = nullptr;
+            QAtomicInt *ready = nullptr;
+            void run() override {
+                QLocalServer server;
+                if (!server.listen(path))
+                    return;
+                QObject::connect(&server, &QLocalServer::newConnection, &server, [&server, this]() {
+                    while (auto *sock = server.nextPendingConnection()) {
+                        QObject::connect(sock, &QLocalSocket::readyRead, sock, [sock, this]() {
+                            const QByteArray cmd = sock->readAll();
+                            if (cmd.contains("omashare-active-highlight") && cmd.contains("enabled = true"))
+                                count->fetchAndAddRelaxed(1);
+                            if (cmd.contains("hl.dsp.focus"))
+                                focus->fetchAndAddRelaxed(1);
+                            if (cmd == "j/monitors")
+                                sock->write(R"([{"id":0,"name":"DP-3","width":3840,"height":2160,"x":0,"y":0,"scale":1.0,"reserved":[0,26,0,0],"activeWorkspace":{"name":"2"},"focused":true}])");
+                            else if (cmd == "j/workspaces" || cmd == "j/clients")
+                                sock->write("[]");
+                            else
+                                sock->write("ok");
+                            sock->flush();
+                            sock->disconnectFromServer();
+                        });
+                        QObject::connect(sock, &QLocalSocket::disconnected, sock, &QObject::deleteLater);
+                    }
+                });
+                ready->storeRelease(1);
+                exec();
+            }
+        } serverThread;
+        serverThread.path = cmdSockPath;
+        serverThread.count = &highlightApplyCount;
+        serverThread.focus = &focusCount;
+        serverThread.ready = &serverReady;
+        serverThread.start();
+        QTRY_VERIFY(serverReady.loadAcquire() == 1);
+
+        QLocalServer eventServer;
+        QVERIFY(eventServer.listen(dir.filePath("events.sock")));
+
+        ShareSession::ActiveShare share;
+        share.type = "window";
+        share.label = "Obsidian";
+        share.appLabel = "Obsidian";
+        share.windowAddress = 0x56416ca22c00ull;
+        share.workspaceName = "3";
+        share.monitorName = "DP-3";
+        share.autoFocus = true;
+        QVERIFY(ShareSession::save(share, stateFile));
+
+        {
+            IndicatorBackend indicator;
+            indicator.setPathsForTesting(stateFile, cmdSockPath, eventServer.fullServerName(), fakeDump, fakeCli);
+            indicator.setPollIntervalMs(80);
+            indicator.setGracePeriodMs(2000);
+
+            QSignalSpy finishedSpy(&indicator, &IndicatorBackend::finished);
+            QVERIFY(indicator.startLive());
+            QTRY_VERIFY(eventServer.hasPendingConnections());
+            QLocalSocket *eventPeer = eventServer.nextPendingConnection();
+
+            // Session 1 activates immediately.
+            QTRY_VERIFY_WITH_TIMEOUT(indicator.streamActive(), 1500);
+            const int focusAfterSession1 = focusCount.loadRelaxed();
+            const int highlightAfterSession1 = highlightApplyCount.loadRelaxed();
+            QCOMPARE(focusAfterSession1, 1);
+
+            // Chrome tears down Session 1 before starting Session 2: rapid empty polls
+            // over ~250ms must NOT terminate the indicator or delete active.json.
+            QVERIFY(write(dumpPayload, "[]"));
+            eventPeer->write("screencast>>0,1\n");
+            eventPeer->flush();
+            QTest::qWait(120);
+            eventPeer->write("screencast>>0,1\n");
+            eventPeer->flush();
+            QTest::qWait(180);
+            QCOMPARE(finishedSpy.count(), 0);
+            QVERIFY(ShareSession::load(stateFile).has_value());
+
+            // Session 2 starts with the restore token: indicator stays alive and
+            // re-applies highlight + focus.
+            QVERIFY(write(dumpPayload,
+                          R"([{"id":101,"type":"PipeWire:Interface:Node","info":{"state":"running","props":{"node.name":"xdph-streaming-101","media.class":"Video/Source"}}}])"));
+            eventPeer->write("screencast>>1,1\n");
+            eventPeer->flush();
+            QTRY_VERIFY_WITH_TIMEOUT(focusCount.loadRelaxed() > focusAfterSession1, 1500);
+            QVERIFY(highlightApplyCount.loadRelaxed() > highlightAfterSession1);
+            QCOMPARE(finishedSpy.count(), 0);
+
+            // Once the real stream actually ends and stays gone past emptyGraceMs, it exits cleanly.
+            indicator.setEmptyGraceMs(250);
             QVERIFY(write(dumpPayload, "[]"));
             QTRY_COMPARE_WITH_TIMEOUT(finishedSpy.count(), 1, 2000);
             QVERIFY(!ShareSession::load(stateFile).has_value());

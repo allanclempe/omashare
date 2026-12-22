@@ -300,6 +300,7 @@ bool IndicatorBackend::startLive(const std::optional<ShareSession::ActiveShare> 
     m_sawLiveStream = false;
     m_streamActive = false;
     m_consecutiveEmptyPolls = 0;
+    m_emptySinceMs = 0;
     m_startedMonotonicMs = QDateTime::currentMSecsSinceEpoch();
 
     auto loaded = explicitShare.has_value() ? explicitShare : ShareSession::load(m_statePath);
@@ -524,6 +525,7 @@ void IndicatorBackend::activateLiveStream() {
     m_sawLiveStream = true;
     m_streamActive = true;
     m_consecutiveEmptyPolls = 0;
+    m_emptySinceMs = 0;
 
     applyHyprlandRules();
     if (m_share.autoFocus)
@@ -542,7 +544,8 @@ void IndicatorBackend::startPipewireCheck() {
     if (exe.isEmpty())
         return;
     m_pwTimeout.start();
-    m_pwProcess.start(exe, {});
+    m_pwProcess.setStandardInputFile(QProcess::nullDevice());
+    m_pwProcess.start(exe, {}, QIODeviceBase::ReadOnly);
 }
 
 void IndicatorBackend::handlePipewireResult(const QByteArray &stdoutBytes) {
@@ -569,12 +572,26 @@ void IndicatorBackend::handlePipewireResult(const QByteArray &stdoutBytes) {
     }
 
     if (!streams.isEmpty()) {
+        // Chromium/Brave opens an initial portal session for its restore token,
+        // tears it down, and immediately starts the real session. When the second
+        // stream arrives after that brief gap, re-apply highlight and focus.
+        const bool recoveredFromGap = (m_emptySinceMs > 0);
         m_consecutiveEmptyPolls = 0;
+        m_emptySinceMs = 0;
+        if (recoveredFromGap) {
+            applyHyprlandRules();
+            if (m_share.autoFocus)
+                ShareSession::focusTarget(m_share, m_hyprSocketPath);
+            refreshPlacement();
+        }
         return;
     }
 
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (m_emptySinceMs <= 0)
+        m_emptySinceMs = now;
     ++m_consecutiveEmptyPolls;
-    if (m_consecutiveEmptyPolls >= 2)
+    if (m_consecutiveEmptyPolls >= 2 && (now - m_emptySinceMs) >= m_emptyGraceMs)
         finishSession();
 }
 

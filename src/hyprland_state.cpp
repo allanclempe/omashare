@@ -536,16 +536,36 @@ Catalog buildCatalog(const QVector<Xdph::WindowEntry> &xdphWindows,
             for (const ClientInfo &candidate : hypr.clients) {
                 if (matchedClients.contains(&candidate))
                     continue;
-                if (candidate.windowClass == xw.windowClass && candidate.title == xw.title) {
+                const bool classMatches = (candidate.windowClass == xw.windowClass)
+                    || (!candidate.initialClass.isEmpty() && candidate.initialClass == xw.windowClass);
+                if (classMatches && candidate.title == xw.title) {
                     client = &candidate;
                     break;
                 }
             }
         }
+        if (!client && !xw.title.isEmpty()) {
+            const ClientInfo *uniqueTitleMatch = nullptr;
+            int matches = 0;
+            for (const ClientInfo &candidate : hypr.clients) {
+                if (matchedClients.contains(&candidate))
+                    continue;
+                if (candidate.title == xw.title) {
+                    uniqueTitleMatch = &candidate;
+                    if (++matches > 1)
+                        break;
+                }
+            }
+            if (matches == 1)
+                client = uniqueTitleMatch;
+        }
 
         if (client) {
             matchedClients.insert(client);
-            if (w.windowAddress == 0)
+            // Always prefer Hyprland's canonical 64-bit client address over xdph's
+            // [HA>] value, which in xdg-desktop-portal-hyprland 1.5 can be xdph's
+            // own internal toplevel handle pointer or a 32-bit truncated value.
+            if (client->address != 0)
                 w.windowAddress = client->address;
             if (w.windowClass.isEmpty())
                 w.windowClass = !client->windowClass.isEmpty() ? client->windowClass : client->initialClass;
@@ -576,6 +596,9 @@ Catalog buildCatalog(const QVector<Xdph::WindowEntry> &xdphWindows,
             w.focusHistoryId = client->focusHistoryId;
             w.width = client->width;
             w.height = client->height;
+        } else if (!hypr.clients.isEmpty()) {
+            // Never pass an unmatched xdph internal pointer as a Hyprland address.
+            w.windowAddress = 0;
         }
 
         catalog.windows.push_back(std::move(w));

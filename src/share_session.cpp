@@ -184,6 +184,8 @@ bool focusTarget(const ActiveShare &share, const QString &hyprSocketPath) {
     if (!share.isValid())
         return false;
     if (share.type == QStringLiteral("window")) {
+        if (share.isSpecialWorkspace && !share.workspaceName.isEmpty())
+            Hypr::focusWorkspace(share.workspaceName, true, hyprSocketPath);
         if (share.windowAddress != 0 && Hypr::focusWindow(share.windowAddress, hyprSocketPath))
             return true;
         if (!share.workspaceName.isEmpty())
