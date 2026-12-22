@@ -31,9 +31,17 @@ function neutralizeMarkup(value, maxLen) {
 }
 
 function isPortalStreamNode(node) {
-  if (!node || !node.name)
+  if (!node)
     return false
-  return String(node.name).indexOf("xdph-streaming-") === 0
+  var props = node.properties || null
+  var mediaClass = props && props["media.class"] ? String(props["media.class"]) : ""
+  if (mediaClass.length > 0 && mediaClass.indexOf("Video/") !== 0)
+    return false
+  var name = node.name ? String(node.name) : ""
+  var mediaName = props && props["media.name"] ? String(props["media.name"]) : ""
+  return name.indexOf("xdph-streaming-") === 0
+    || mediaName.indexOf("xdph-streaming-") === 0
+    || name === "xdg-desktop-portal-hyprland"
 }
 
 function emptyShareState() {

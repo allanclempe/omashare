@@ -836,13 +836,15 @@ private slots:
         const QByteArray pwDumpJson = R"([
             {"id":29,"type":"PipeWire:Interface:Node","info":{"state":"suspended","props":{"node.name":"Dummy-Driver"}}},
             {"id":34,"type":"PipeWire:Interface:Node","info":{"state":"running","props":{"node.name":"xdph-streaming-audio","media.class":"Audio/Source"}}},
+            {"id":93,"type":"PipeWire:Interface:Node","info":{"state":"running","props":{"node.name":"xdg-desktop-portal-hyprland","media.class":"Video/Source","media.name":"xdph-streaming-809654"}}},
             {"id":105,"type":"PipeWire:Interface:Node","info":{"state":"running","props":{"node.name":"xdph-streaming-12345","media.class":"Video/Source","media.name":"xdph"}}},
             {"id":108,"type":"PipeWire:Interface:Node","info":{"state":"paused","props":{"node.name":"xdph-streaming-67890","media.class":"Video/Source"}}}
         ])";
         const auto streams = ShareSession::parsePortalStreams(pwDumpJson);
-        QCOMPARE(streams.size(), 2);
-        QCOMPARE(streams[0].nodeId, 105u);
-        QCOMPARE(streams[1].nodeId, 108u);
+        QCOMPARE(streams.size(), 3);
+        QCOMPARE(streams[0].nodeId, 93u);
+        QCOMPARE(streams[1].nodeId, 105u);
+        QCOMPARE(streams[2].nodeId, 108u);
 
         const QString fakeDump = fakeScript(dir.filePath("pw-dump"), "#!/bin/bash\ncat <<'EOF'\n" + pwDumpJson + "\nEOF\n");
         const QString destroyedLog = dir.filePath("destroyed.log");
@@ -851,7 +853,7 @@ private slots:
 
         const QJsonObject status = ShareSession::buildStatusJson(stateFile, fakeDump);
         QCOMPARE(status.value("active").toBool(), true);
-        QCOMPARE(status.value("streamCount").toInt(), 2);
+        QCOMPARE(status.value("streamCount").toInt(), 3);
         QCOMPARE(status.value("label").toString(), QString("Design Review"));
 
         QLocalServer server;
@@ -874,7 +876,7 @@ private slots:
         }));
         QTRY_VERIFY(stopWatcher.isFinished());
         const auto res = stopWatcher.result();
-        QCOMPARE(res.destroyedStreams, 2);
+        QCOMPARE(res.destroyedStreams, 3);
         QVERIFY(res.clearedState);
         QVERIFY(res.clearedHighlight);
         QVERIFY(!ShareSession::load(stateFile).has_value());
@@ -882,6 +884,7 @@ private slots:
         QFile logFile(destroyedLog);
         QVERIFY(logFile.open(QIODevice::ReadOnly));
         const QString logText = QString::fromUtf8(logFile.readAll());
+        QVERIFY(logText.contains("destroy 93"));
         QVERIFY(logText.contains("destroy 105"));
         QVERIFY(logText.contains("destroy 108"));
     }
@@ -1412,6 +1415,24 @@ private slots:
         QJSValue matchNode = js.newObject();
         matchNode.setProperty("name", "xdph-streaming-90210");
         QCOMPARE(isPortal.call({matchNode}).toBool(), true);
+        // Real xdg-desktop-portal-hyprland 1.5 sets node.name="xdg-desktop-portal-hyprland"
+        // and media.name="xdph-streaming-<id>" (with node.properties empty until bound).
+        QJSValue xdphNode = js.newObject();
+        xdphNode.setProperty("name", "xdg-desktop-portal-hyprland");
+        QCOMPARE(isPortal.call({xdphNode}).toBool(), true);
+        QJSValue xdphBoundNode = js.newObject();
+        xdphBoundNode.setProperty("name", "portal-video");
+        QJSValue xdphProps = js.newObject();
+        xdphProps.setProperty("media.name", "xdph-streaming-809654");
+        xdphProps.setProperty("media.class", "Video/Source");
+        xdphBoundNode.setProperty("properties", xdphProps);
+        QCOMPARE(isPortal.call({xdphBoundNode}).toBool(), true);
+        QJSValue xdphAudioNode = js.newObject();
+        xdphAudioNode.setProperty("name", "xdg-desktop-portal-hyprland");
+        QJSValue xdphAudioProps = js.newObject();
+        xdphAudioProps.setProperty("media.class", "Audio/Source");
+        xdphAudioNode.setProperty("properties", xdphAudioProps);
+        QCOMPARE(isPortal.call({xdphAudioNode}).toBool(), false);
         QJSValue otherNode = js.newObject();
         otherNode.setProperty("name", "alsa_input.mic");
         QCOMPARE(isPortal.call({otherNode}).toBool(), false);

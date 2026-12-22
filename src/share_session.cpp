@@ -148,16 +148,22 @@ QVector<PortalStream> parsePortalStreams(const QByteArray &pwDumpJson) {
         const QJsonObject info = obj.value(QStringLiteral("info")).toObject();
         const QJsonObject props = info.value(QStringLiteral("props")).toObject();
         const QString nodeName = props.value(QStringLiteral("node.name")).toString();
-        if (!nodeName.startsWith(QStringLiteral("xdph-streaming-")))
-            continue;
+        const QString mediaName = props.value(QStringLiteral("media.name")).toString();
         const QString mediaClass = props.value(QStringLiteral("media.class")).toString();
         if (!mediaClass.isEmpty() && !mediaClass.startsWith(QStringLiteral("Video/")))
+            continue;
+        // xdg-desktop-portal-hyprland 1.5 sets node.name="xdg-desktop-portal-hyprland"
+        // and media.name="xdph-streaming-<id>" (older setups used node.name="xdph-streaming-*").
+        const bool isXdphStream = mediaName.startsWith(QStringLiteral("xdph-streaming-"))
+            || nodeName.startsWith(QStringLiteral("xdph-streaming-"))
+            || nodeName == QStringLiteral("xdg-desktop-portal-hyprland");
+        if (!isXdphStream)
             continue;
 
         PortalStream stream;
         stream.nodeId = id;
         stream.nodeName = nodeName;
-        stream.mediaName = props.value(QStringLiteral("media.name")).toString();
+        stream.mediaName = mediaName;
         stream.state = info.value(QStringLiteral("state")).toString();
         streams.push_back(std::move(stream));
     }
