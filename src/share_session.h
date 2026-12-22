@@ -45,6 +45,7 @@ struct PortalStream {
 };
 
 struct StopResult {
+    int closedBrowserIndicators = 0;
     int closedPortalSessions = 0;
     int destroyedStreams = 0;
     bool clearedState = false;

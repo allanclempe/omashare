@@ -158,6 +158,14 @@ bool focusWindow(quint64 address, const QString &socketPath) {
     return sendCommand(lua.toUtf8(), socketPath).trimmed() == "ok";
 }
 
+bool closeWindow(quint64 address, const QString &socketPath) {
+    if (address == 0)
+        return false;
+    const QString lua = QStringLiteral("eval hl.dispatch(hl.dsp.window.close({ window = %1 }))")
+                            .arg(luaQuote(QStringLiteral("address:") + formatAddress(address)));
+    return sendCommand(lua.toUtf8(), socketPath).trimmed() == "ok";
+}
+
 bool focusWorkspace(const QString &name, bool isSpecial, const QString &socketPath) {
     if (name.isEmpty())
         return false;
@@ -298,11 +306,32 @@ bool isChromiumBrowserClass(const QString &windowClass) {
         || c == QStringLiteral("helium") || c.startsWith(QStringLiteral("chrome-"));
 }
 
+bool isBrowserSharingIndicatorClient(const ClientInfo &c) {
+    if (!c.mapped || c.address == 0)
+        return false;
+    const QString title = c.title.trimmed();
+    if (!title.contains(QStringLiteral("is sharing"), Qt::CaseInsensitive))
+        return false;
+    // Never match a normal browser tab whose page title happens to contain "is sharing".
+    static const QStringList kBrowserTitleSuffixes = {
+        QStringLiteral(" - Brave"),          QStringLiteral(" - Google Chrome"),
+        QStringLiteral(" - Chromium"),       QStringLiteral(" - Vivaldi"),
+        QStringLiteral(" - Microsoft Edge"), QStringLiteral(" - Opera"),
+        QStringLiteral(" - Mozilla Firefox"), QStringLiteral(" — Mozilla Firefox"),
+    };
+    for (const QString &suffix : kBrowserTitleSuffixes) {
+        if (title.endsWith(suffix, Qt::CaseInsensitive))
+            return false;
+    }
+    const bool smallOrBanished = (c.height > 0 && c.height <= 160)
+        || c.workspaceName == QStringLiteral("special:special") || c.floating
+        || title.endsWith(QLatin1Char('.'));
+    return smallOrBanished;
+}
+
 bool hasBrowserSharingIndicator(const Snapshot &snap) {
     for (const ClientInfo &c : snap.clients) {
-        if (!c.mapped)
-            continue;
-        if (c.title.contains(QStringLiteral("is sharing"), Qt::CaseInsensitive))
+        if (isBrowserSharingIndicatorClient(c))
             return true;
     }
     return false;

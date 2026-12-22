@@ -325,6 +325,7 @@ int main(int argc, char *argv[]) {
         const auto res = ShareSession::stopActiveShares();
         if (parser.isSet(jsonOpt)) {
             QJsonObject obj;
+            obj.insert(QStringLiteral("closedBrowserIndicators"), res.closedBrowserIndicators);
             obj.insert(QStringLiteral("closedPortalSessions"), res.closedPortalSessions);
             obj.insert(QStringLiteral("destroyedStreams"), res.destroyedStreams);
             obj.insert(QStringLiteral("clearedState"), res.clearedState);

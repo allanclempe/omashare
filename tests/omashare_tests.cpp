@@ -1539,6 +1539,8 @@ private slots:
                                 cmds->push_back(QString::fromUtf8(cmd));
                             }
                             if (cmd == "j/clients")
+                                sock->write(R"([{"address":"0x56416cf6c650","class":"brave-browser","title":"BlueSky - Brave","workspace":{"id":1,"name":"1","type":"normal"},"monitor":0,"at":[0,26],"size":[1920,1054],"floating":false,"fullscreen":0,"mapped":true,"hidden":false,"visible":true,"grouped":[],"focusHistoryID":0,"pid":3926},{"address":"0x56416cdca7e0","class":"brave-browser","title":"Meet - Brave","workspace":{"id":2,"name":"2","type":"normal"},"monitor":0,"at":[0,26],"size":[1920,1054],"floating":false,"fullscreen":0,"mapped":true,"hidden":false,"visible":true,"grouped":[],"focusHistoryID":1,"pid":3926},{"address":"0x56416d999999","class":"brave-browser","title":"meet.google.com is sharing a window.","workspace":{"id":-99,"name":"special:special","type":"special"},"monitor":0,"at":[100,100],"size":[420,48],"floating":true,"fullscreen":0,"mapped":true,"hidden":false,"visible":false,"grouped":[],"focusHistoryID":2,"pid":3926},{"address":"0x56416d888888","class":"brave-browser","title":"Bob is sharing a doc - Brave","workspace":{"id":1,"name":"1","type":"normal"},"monitor":0,"at":[0,26],"size":[1920,1054],"floating":false,"fullscreen":0,"mapped":true,"hidden":false,"visible":true,"grouped":[],"focusHistoryID":3,"pid":3926}])");
+                            else if (cmd == "j/monitors" || cmd == "j/workspaces")
                                 sock->write("[]");
                             else
                                 sock->write("ok");
@@ -1579,6 +1581,7 @@ private slots:
         QCOMPARE(loaded->callerPid, 3926);
 
         const auto stopRes = ShareSession::stopActiveShares(stateFile, cmdSockPath, fakeDump, fakeCliErr);
+        QCOMPARE(stopRes.closedBrowserIndicators, 1);
         QCOMPARE(stopRes.destroyedStreams, 0);
         QVERIFY(stopRes.clearedHighlight);
         QVERIFY(stopRes.clearedState);
@@ -1587,11 +1590,19 @@ private slots:
         {
             QMutexLocker lock(&cmdsMutex);
             bool focusedCaller = false;
+            bool closedIndicator = false;
+            bool closedRegularTab = false;
             for (const QString &c : receivedCmds) {
                 if (c.contains("hl.dsp.focus") && c.contains("0x56416cdca7e0"))
                     focusedCaller = true;
+                if (c.contains("hl.dsp.window.close") && c.contains("0x56416d999999"))
+                    closedIndicator = true;
+                if (c.contains("hl.dsp.window.close") && c.contains("0x56416d888888"))
+                    closedRegularTab = true;
             }
             QVERIFY(focusedCaller);
+            QVERIFY(closedIndicator);
+            QVERIFY(!closedRegularTab);
         }
 
         hyprThread.quit();

@@ -157,8 +157,9 @@ QString luaQuote(const QString &value);
 // Format a 64-bit Hyprland window address as `"0x..."`.
 QString formatAddress(quint64 address);
 
-// Focus a shared window, workspace, or monitor via Hyprland 0.57+ Lua dispatchers.
+// Focus or close a window, workspace, or monitor via Hyprland 0.57+ Lua dispatchers.
 bool focusWindow(quint64 address, const QString &socketPath = {});
+bool closeWindow(quint64 address, const QString &socketPath = {});
 bool focusWorkspace(const QString &name, bool isSpecial, const QString &socketPath = {});
 bool focusMonitor(const QString &name, const QString &socketPath = {});
 
@@ -171,6 +172,10 @@ bool clearWindowHighlight(quint64 address = 0, const QString &socketPath = {});
 // True when a client belongs to a Chromium-based browser that shows its own
 // preview/confirm dialog after the portal picker returns.
 bool isChromiumBrowserClass(const QString &windowClass);
+
+// True when a client is a browser's "… is sharing …" floating notification bar
+// (Chromium's ScreenCaptureNotificationUIViews, whose close triggers Stop Sharing).
+bool isBrowserSharingIndicatorClient(const ClientInfo &c);
 
 // True when a browser's "… is sharing …" bar window is mapped in Hyprland.
 bool hasBrowserSharingIndicator(const Snapshot &snap);

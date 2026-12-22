@@ -556,12 +556,47 @@ StopResult stopActiveShares(const QString &statePath, const QString &hyprSocketP
 
     QVector<PortalStream> streams = queryActivePortalStreams(pwDumpCmd);
 
-    // Primary stop mechanism: ask xdg-desktop-portal-hyprland itself to close the
-    // active portal session(s) over D-Bus. External `pw-cli destroy` cannot destroy
-    // another client's PipeWire stream (it prints an error and exits 0), leaving the
-    // portal session and browser WebRTC capture running.
-    if (pwDumpCmd.isEmpty() && (!streams.isEmpty() || saved.has_value())) {
-        const qint64 callerPid = saved.has_value() ? saved->callerPid : 0;
+    // Step 1 (Chromium/Brave/Electron): close the browser's hidden "... is sharing ..."
+    // ScreenCaptureNotificationUIViews window. Closing it fires Chromium's own
+    // `HandleStopped()` -> `stop_callback_`, cleanly ending the WebRTC MediaStreamTrack,
+    // telling Google Meet/etc. to stop presenting, and letting the browser close its
+    // xdg-desktop-portal session cleanly without leaving a frozen share behind.
+    const Hypr::Snapshot snap = Hypr::queryLiveSnapshot(hyprSocketPath);
+    const quint64 targetAddr = saved.has_value() ? saved->windowAddress : 0;
+    const quint64 callerAddr = saved.has_value() ? saved->callerWindowAddress : 0;
+    const qint64 callerPid = saved.has_value() ? saved->callerPid : 0;
+    QVector<quint64> indicatorAddrs;
+    QVector<quint64> fallbackIndicatorAddrs;
+    for (const Hypr::ClientInfo &c : snap.clients) {
+        if (!Hypr::isBrowserSharingIndicatorClient(c))
+            continue;
+        if (c.address == targetAddr || c.address == callerAddr)
+            continue;
+        if (callerPid > 0 && c.pid > 0 && c.pid == callerPid)
+            indicatorAddrs.push_back(c.address);
+        else
+            fallbackIndicatorAddrs.push_back(c.address);
+    }
+    const QVector<quint64> &toClose = !indicatorAddrs.isEmpty() ? indicatorAddrs : fallbackIndicatorAddrs;
+    for (quint64 addr : toClose) {
+        if (Hypr::closeWindow(addr, hyprSocketPath))
+            ++result.closedBrowserIndicators;
+    }
+
+    // Wait briefly for the browser to tear down its portal session cleanly before
+    // falling back to closing the backend portal session directly.
+    if (result.closedBrowserIndicators > 0 && pwDumpCmd.isEmpty()) {
+        for (int attempt = 0; attempt < 8; ++attempt) {
+            QThread::msleep(50);
+            streams = queryActivePortalStreams(pwDumpCmd);
+            if (streams.isEmpty())
+                break;
+        }
+    }
+
+    // Step 2 (non-Chromium apps or fallback): ask xdg-desktop-portal-hyprland itself
+    // to close any remaining active portal session(s) over D-Bus.
+    if (pwDumpCmd.isEmpty() && (!streams.isEmpty() || (result.closedBrowserIndicators == 0 && saved.has_value()))) {
         result.closedPortalSessions = closeXdphPortalSessions(streams, callerPid);
         if (result.closedPortalSessions > 0) {
             QThread::msleep(120);
