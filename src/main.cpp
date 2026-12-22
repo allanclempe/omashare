@@ -239,6 +239,10 @@ int main(int argc, char *argv[]) {
     app.setApplicationVersion(QStringLiteral("0.2.0"));
     app.setDesktopFileName(QStringLiteral("omashare"));
     app.setWindowIcon(QIcon::fromTheme(QStringLiteral("omashare"), QIcon(QStringLiteral(":/omashare.svg"))));
+    // Static UI chrome has no zoomed or rotated text; use FreeType-hinted native
+    // glyph rasterization instead of Qt Quick's distance-field (SDF) renderer,
+    // which blurs small bold labels (especially variable fonts at 1x display scale).
+    QQuickWindow::setTextRenderType(QQuickWindow::NativeTextRendering);
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("Hyprland screen share picker and active-share controller for Omarchy"));

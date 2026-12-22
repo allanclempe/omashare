@@ -374,6 +374,7 @@ ApplicationWindow {
                                 contentWidth: Math.max(width, filterRow.implicitWidth)
                                 contentHeight: 28
                                 clip: true
+                                pixelAligned: true
                                 flickableDirection: Flickable.HorizontalFlick
 
                                 Row {
@@ -454,6 +455,7 @@ ApplicationWindow {
                                     contentWidth: width
                                     contentHeight: sectionsColumn.implicitHeight
                                     clip: true
+                                    pixelAligned: true
                                     boundsBehavior: Flickable.StopAtBounds
                                     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
@@ -603,6 +605,7 @@ ApplicationWindow {
                                     contentWidth: width
                                     contentHeight: outputsGrid.implicitHeight
                                     clip: true
+                                    pixelAligned: true
                                     boundsBehavior: Flickable.StopAtBounds
                                     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
@@ -662,6 +665,7 @@ ApplicationWindow {
                                 contentWidth: width
                                 contentHeight: workspacesGrid.implicitHeight
                                 clip: true
+                                pixelAligned: true
                                 boundsBehavior: Flickable.StopAtBounds
                                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
