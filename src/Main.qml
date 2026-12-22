@@ -189,19 +189,39 @@ ApplicationWindow {
         }
     }
 
-    // Integer-snapped modal container so every hairline border and glyph lands
-    // on exact physical pixels (avoiding subpixel softness from fractional centering).
+    // Integer-snapped modal container centered over the Hyprland window that
+    // initiated sharing (clamped safely inside the monitor's usable bounds so it
+    // never clips off-screen or under the top bar).
     Item {
         id: rootMirror
         focus: true
+        readonly property int modalMargin: 24
         width: backend.layerShellMode
                ? Math.round(Math.min(1280, Math.max(760, parent.width * 0.72)))
                : parent.width
         height: backend.layerShellMode
                 ? Math.round(Math.min(900, Math.max(540, parent.height * 0.80)))
                 : parent.height
-        x: backend.layerShellMode ? Math.round((parent.width - width) / 2) : 0
-        y: backend.layerShellMode ? Math.round((parent.height - height) / 2) : 0
+        x: {
+            if (!backend.layerShellMode)
+                return 0
+            const minX = backend.monitorReservedLeft + modalMargin
+            const maxX = Math.max(minX, parent.width - backend.monitorReservedRight - width - modalMargin)
+            const desired = backend.hasCallerAnchor
+                            ? Math.round(backend.callerCenterX - width / 2)
+                            : Math.round((parent.width - width) / 2)
+            return Math.max(minX, Math.min(maxX, desired))
+        }
+        y: {
+            if (!backend.layerShellMode)
+                return 0
+            const minY = backend.monitorReservedTop + modalMargin
+            const maxY = Math.max(minY, parent.height - backend.monitorReservedBottom - height - modalMargin)
+            const desired = backend.hasCallerAnchor
+                            ? Math.round(backend.callerCenterY - height / 2)
+                            : Math.round((parent.height - height) / 2)
+            return Math.max(minY, Math.min(maxY, desired))
+        }
         LayoutMirroring.enabled: win.rightToLeft
         LayoutMirroring.childrenInherit: true
 

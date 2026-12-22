@@ -164,6 +164,13 @@ void Backend::loadFromEnvironment(bool allowTokenByDefault, bool enablePreviewCa
     m_callerIsSpecialWorkspace = false;
     m_callerMonitorName.clear();
     m_callerPid = 0;
+    m_hasCallerAnchor = false;
+    m_callerCenterX = 0;
+    m_callerCenterY = 0;
+    m_monitorReservedLeft = 0;
+    m_monitorReservedTop = 0;
+    m_monitorReservedRight = 0;
+    m_monitorReservedBottom = 0;
     const Hypr::ClientInfo *focusedClient = nullptr;
     for (const Hypr::ClientInfo &c : hypr.clients) {
         if (!c.mapped)
@@ -171,6 +178,7 @@ void Backend::loadFromEnvironment(bool allowTokenByDefault, bool enablePreviewCa
         if (!focusedClient || c.focusHistoryId < focusedClient->focusHistoryId)
             focusedClient = &c;
     }
+    const Hypr::MonitorInfo *targetMonitor = nullptr;
     if (focusedClient) {
         m_callerIsChromium = Hypr::isChromiumBrowserClass(focusedClient->windowClass)
             || Hypr::isChromiumBrowserClass(focusedClient->initialClass);
@@ -181,9 +189,31 @@ void Backend::loadFromEnvironment(bool allowTokenByDefault, bool enablePreviewCa
         for (const Hypr::MonitorInfo &m : hypr.monitors) {
             if (!m.disabled && m.id == focusedClient->monitorId) {
                 m_callerMonitorName = m.name;
+                targetMonitor = &m;
                 break;
             }
         }
+    }
+    if (!targetMonitor) {
+        for (const Hypr::MonitorInfo &m : hypr.monitors) {
+            if (!m.disabled && m.focused) {
+                targetMonitor = &m;
+                break;
+            }
+        }
+    }
+    if (targetMonitor) {
+        m_monitorReservedLeft = targetMonitor->reservedLeft;
+        m_monitorReservedTop = targetMonitor->reservedTop;
+        m_monitorReservedRight = targetMonitor->reservedRight;
+        m_monitorReservedBottom = targetMonitor->reservedBottom;
+    }
+    if (focusedClient && focusedClient->width > 0 && focusedClient->height > 0) {
+        const int monX = targetMonitor ? targetMonitor->x : 0;
+        const int monY = targetMonitor ? targetMonitor->y : 0;
+        m_callerCenterX = (focusedClient->x - monX) + focusedClient->width / 2;
+        m_callerCenterY = (focusedClient->y - monY) + focusedClient->height / 2;
+        m_hasCallerAnchor = true;
     }
 
     // When launched outside xdg-desktop-portal-hyprland (for example from the
@@ -256,6 +286,12 @@ void Backend::loadCatalog(const Hypr::Catalog &catalog, bool allowTokenByDefault
 
 void Backend::loadDemo(bool allowTokenByDefault, const QColor &background, const QColor &foreground,
                        const QColor &accent) {
+    m_hasCallerAnchor = false;
+    m_callerMonitorName.clear();
+    m_monitorReservedLeft = 0;
+    m_monitorReservedTop = 0;
+    m_monitorReservedRight = 0;
+    m_monitorReservedBottom = 0;
     Hypr::Catalog demo = Hypr::buildDemoCatalog();
     m_previewStore->clear();
     PreviewCaptureManager::populateDemoPreviews(*m_previewStore, demo, background, foreground, accent);

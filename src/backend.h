@@ -33,6 +33,13 @@ class Backend : public QObject {
     Q_PROPERTY(bool hasWorkspaces READ hasWorkspaces NOTIFY catalogChanged)
     Q_PROPERTY(QString focusedMonitorName READ focusedMonitorName NOTIFY catalogChanged)
     Q_PROPERTY(QString activeWorkspaceName READ activeWorkspaceName NOTIFY catalogChanged)
+    Q_PROPERTY(bool hasCallerAnchor READ hasCallerAnchor NOTIFY catalogChanged)
+    Q_PROPERTY(int callerCenterX READ callerCenterX NOTIFY catalogChanged)
+    Q_PROPERTY(int callerCenterY READ callerCenterY NOTIFY catalogChanged)
+    Q_PROPERTY(int monitorReservedLeft READ monitorReservedLeft NOTIFY catalogChanged)
+    Q_PROPERTY(int monitorReservedTop READ monitorReservedTop NOTIFY catalogChanged)
+    Q_PROPERTY(int monitorReservedRight READ monitorReservedRight NOTIFY catalogChanged)
+    Q_PROPERTY(int monitorReservedBottom READ monitorReservedBottom NOTIFY catalogChanged)
 
     Q_PROPERTY(QVariantMap readyPreviews READ readyPreviews NOTIFY previewsChanged)
     Q_PROPERTY(bool demoMode READ demoMode NOTIFY catalogChanged)
@@ -85,8 +92,15 @@ public:
     QVariantList outputs() const { return m_outputsModel; }
     QVariantList workspaces() const { return m_workspacesModel; }
     bool hasWorkspaces() const { return !m_catalog.workspaces.isEmpty(); }
-    QString focusedMonitorName() const { return m_catalog.focusedMonitorName; }
+    QString focusedMonitorName() const { return !m_callerMonitorName.isEmpty() ? m_callerMonitorName : m_catalog.focusedMonitorName; }
     QString activeWorkspaceName() const { return m_catalog.activeWorkspaceName; }
+    bool hasCallerAnchor() const { return m_hasCallerAnchor; }
+    int callerCenterX() const { return m_callerCenterX; }
+    int callerCenterY() const { return m_callerCenterY; }
+    int monitorReservedLeft() const { return m_monitorReservedLeft; }
+    int monitorReservedTop() const { return m_monitorReservedTop; }
+    int monitorReservedRight() const { return m_monitorReservedRight; }
+    int monitorReservedBottom() const { return m_monitorReservedBottom; }
 
     QVariantMap readyPreviews() const { return m_readyPreviews; }
     bool demoMode() const { return m_demoMode; }
@@ -167,5 +181,12 @@ private:
     bool m_callerIsSpecialWorkspace = false;
     QString m_callerMonitorName;
     qint64 m_callerPid = 0;
+    bool m_hasCallerAnchor = false;
+    int m_callerCenterX = 0;
+    int m_callerCenterY = 0;
+    int m_monitorReservedLeft = 0;
+    int m_monitorReservedTop = 0;
+    int m_monitorReservedRight = 0;
+    int m_monitorReservedBottom = 0;
     bool m_canceled = false;
 };

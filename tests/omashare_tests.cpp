@@ -367,6 +367,61 @@ private slots:
         QCOMPARE(snap.monitors.size(), 1);
         QCOMPARE(snap.monitors[0].name, QString("eDP-1"));
         QCOMPARE(snap.workspaces.size(), 1);
+
+        // Verify Backend computes monitor-local caller anchor from the focused window.
+        const QString anchorSock = dir.filePath("anchor.sock");
+        QAtomicInt anchorReady{0};
+        class MockAnchorThread : public QThread {
+        public:
+            ~MockAnchorThread() override {
+                quit();
+                wait();
+            }
+            QString path;
+            QAtomicInt *ready = nullptr;
+            void run() override {
+                QLocalServer srv;
+                if (!srv.listen(path))
+                    return;
+                QObject::connect(&srv, &QLocalServer::newConnection, &srv, [&srv]() {
+                    while (auto *s = srv.nextPendingConnection()) {
+                        QObject::connect(s, &QLocalSocket::readyRead, s, [s]() {
+                            const QByteArray cmd = s->readAll();
+                            if (cmd == "j/monitors")
+                                s->write(R"([{"id":0,"name":"DP-3","width":3840,"height":2160,"x":100,"y":0,"scale":1.0,"reserved":[0,26,0,0],"activeWorkspace":{"name":"2"},"focused":true}])");
+                            else if (cmd == "j/workspaces")
+                                s->write(R"([{"id":2,"name":"2","type":"normal","monitor":"DP-3","monitorID":0,"windows":1}])");
+                            else if (cmd == "j/clients")
+                                s->write(R"([{"address":"0x56416cdca7e0","class":"brave-browser","title":"Meet - Brave","workspace":{"id":2,"name":"2","type":"normal"},"monitor":0,"at":[2027,38],"size":[1900,2110],"floating":false,"fullscreen":0,"mapped":true,"hidden":false,"visible":true,"grouped":[],"focusHistoryID":0,"pid":3926}])");
+                            else
+                                s->write("ok");
+                            s->flush();
+                            s->disconnectFromServer();
+                        });
+                        QObject::connect(s, &QLocalSocket::disconnected, s, &QObject::deleteLater);
+                    }
+                });
+                ready->storeRelease(1);
+                exec();
+            }
+        } anchorThread;
+        anchorThread.path = anchorSock;
+        anchorThread.ready = &anchorReady;
+        anchorThread.start();
+        QTRY_VERIFY(anchorReady.loadAcquire() == 1);
+
+        Backend anchorBackend;
+        anchorBackend.loadFromEnvironment(true, false, anchorSock);
+        QVERIFY(anchorBackend.hasCallerAnchor());
+        // Caller x=2027, mon x=100 -> local x=1927; width=1900 -> center = 1927 + 950 = 2877.
+        QCOMPARE(anchorBackend.callerCenterX(), 2877);
+        // Caller y=38, mon y=0; height=2110 -> center = 38 + 1055 = 1093.
+        QCOMPARE(anchorBackend.callerCenterY(), 1093);
+        QCOMPARE(anchorBackend.monitorReservedTop(), 26);
+        QCOMPARE(anchorBackend.focusedMonitorName(), QString("DP-3"));
+
+        anchorThread.quit();
+        anchorThread.wait();
     }
 
     void backendFiltersAndRunsSlurp() {
