@@ -155,10 +155,15 @@ void Backend::loadFromEnvironment(bool allowTokenByDefault, bool enablePreviewCa
 
     const Hypr::Snapshot hypr = Hypr::queryLiveSnapshot(m_hyprSocketPath);
 
-    // Detect if the focused window that opened the portal picker is a Chromium
-    // browser (Brave, Chrome, etc.), which shows its own preview/Share dialog
-    // after the portal picker returns.
+    // Detect the focused window that opened the portal picker so we can:
+    // 1. Wait for Chromium's own preview/Share dialog before jumping away.
+    // 2. Return focus to the initiating window/workspace when Stop is clicked.
     m_callerIsChromium = false;
+    m_callerWindowAddress = 0;
+    m_callerWorkspaceName.clear();
+    m_callerIsSpecialWorkspace = false;
+    m_callerMonitorName.clear();
+    m_callerPid = 0;
     const Hypr::ClientInfo *focusedClient = nullptr;
     for (const Hypr::ClientInfo &c : hypr.clients) {
         if (!c.mapped)
@@ -169,6 +174,16 @@ void Backend::loadFromEnvironment(bool allowTokenByDefault, bool enablePreviewCa
     if (focusedClient) {
         m_callerIsChromium = Hypr::isChromiumBrowserClass(focusedClient->windowClass)
             || Hypr::isChromiumBrowserClass(focusedClient->initialClass);
+        m_callerWindowAddress = focusedClient->address;
+        m_callerWorkspaceName = focusedClient->workspaceName;
+        m_callerIsSpecialWorkspace = focusedClient->isSpecialWorkspace;
+        m_callerPid = focusedClient->pid;
+        for (const Hypr::MonitorInfo &m : hypr.monitors) {
+            if (!m.disabled && m.id == focusedClient->monitorId) {
+                m_callerMonitorName = m.name;
+                break;
+            }
+        }
     }
 
     // When launched outside xdg-desktop-portal-hyprland (for example from the
@@ -444,6 +459,11 @@ void Backend::commitSelection(const Xdph::Selection &selection) {
     ShareSession::ActiveShare share;
     share.startedAtMs = QDateTime::currentMSecsSinceEpoch();
     share.waitForBrowserConfirm = m_callerIsChromium;
+    share.callerWindowAddress = m_callerWindowAddress;
+    share.callerWorkspaceName = m_callerWorkspaceName;
+    share.callerIsSpecialWorkspace = m_callerIsSpecialWorkspace;
+    share.callerMonitorName = m_callerMonitorName;
+    share.callerPid = m_callerPid;
     switch (selection.type) {
     case Xdph::SelectionType::None:
         break;

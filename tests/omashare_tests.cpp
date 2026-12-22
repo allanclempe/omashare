@@ -1487,6 +1487,117 @@ private slots:
         hyprThread.wait();
     }
 
+    void stopActiveSharesReturnsToCallerAndParsesDbusIntrospect() {
+        // Verify D-Bus Introspection XML child-node parsing and sender extraction.
+        const QString xml = QStringLiteral(
+            "<node>"
+            "<interface name=\"org.freedesktop.DBus.Introspectable\"/>"
+            "<node name=\"1_47\"/>"
+            "<node name=\"1_3170\"/>"
+            "</node>");
+        QCOMPARE(ShareSession::parseIntrospectChildNodes(xml), (QStringList{"1_47", "1_3170"}));
+        QCOMPARE(ShareSession::dbusSenderFromSessionPath(
+                     QStringLiteral("/org/freedesktop/portal/desktop/session/1_47/webrtc_session128944655")),
+                 QStringLiteral(":1.47"));
+        QCOMPARE(ShareSession::dbusSenderFromSessionPath(QStringLiteral("/unrelated/path")), QString());
+
+        // Verify stopActiveShares returns focus to the initiating caller window and
+        // does not falsely count `pw-cli destroy` errors that exit 0.
+        QTemporaryDir dir;
+        const QString stateFile = dir.filePath("active.json");
+        const QString fakeDump = fakeScript(
+            dir.filePath("pw-dump"),
+            "#!/bin/bash\necho '[{\"id\":91,\"type\":\"PipeWire:Interface:Node\",\"info\":{\"state\":\"running\",\"props\":{\"node.name\":\"xdg-desktop-portal-hyprland\",\"media.name\":\"xdph-streaming-91\",\"media.class\":\"Video/Source\"}}}]'\n");
+        const QString fakeCliErr = fakeScript(
+            dir.filePath("pw-cli"),
+            "#!/bin/bash\necho 'Error: \"destroy: permission denied\"' >&2\nexit 0\n");
+
+        const QString cmdSockPath = dir.filePath("cmd.sock");
+        QAtomicInt serverReady{0};
+        QStringList receivedCmds;
+        QMutex cmdsMutex;
+        class MockStopHyprThread : public QThread {
+        public:
+            ~MockStopHyprThread() override {
+                quit();
+                wait();
+            }
+            QString path;
+            QAtomicInt *ready = nullptr;
+            QStringList *cmds = nullptr;
+            QMutex *mutex = nullptr;
+            void run() override {
+                QLocalServer server;
+                if (!server.listen(path))
+                    return;
+                QObject::connect(&server, &QLocalServer::newConnection, &server, [&server, this]() {
+                    while (auto *sock = server.nextPendingConnection()) {
+                        QObject::connect(sock, &QLocalSocket::readyRead, sock, [sock, this]() {
+                            const QByteArray cmd = sock->readAll();
+                            {
+                                QMutexLocker lock(mutex);
+                                cmds->push_back(QString::fromUtf8(cmd));
+                            }
+                            if (cmd == "j/clients")
+                                sock->write("[]");
+                            else
+                                sock->write("ok");
+                            sock->flush();
+                            sock->disconnectFromServer();
+                        });
+                        QObject::connect(sock, &QLocalSocket::disconnected, sock, &QObject::deleteLater);
+                    }
+                });
+                ready->storeRelease(1);
+                exec();
+            }
+        } hyprThread;
+        hyprThread.path = cmdSockPath;
+        hyprThread.ready = &serverReady;
+        hyprThread.cmds = &receivedCmds;
+        hyprThread.mutex = &cmdsMutex;
+        hyprThread.start();
+        QTRY_VERIFY(serverReady.loadAcquire() == 1);
+
+        ShareSession::ActiveShare share;
+        share.type = "window";
+        share.label = "BlueSky - Brave";
+        share.appLabel = "Brave";
+        share.windowAddress = 0x56416cf6c650ull;
+        share.workspaceName = "1";
+        share.monitorName = "DP-3";
+        share.callerWindowAddress = 0x56416cdca7e0ull;
+        share.callerWorkspaceName = "2";
+        share.callerMonitorName = "DP-3";
+        share.callerPid = 3926;
+        QVERIFY(ShareSession::save(share, stateFile));
+
+        const auto loaded = ShareSession::load(stateFile);
+        QVERIFY(loaded.has_value());
+        QCOMPARE(loaded->callerWindowAddress, 0x56416cdca7e0ull);
+        QCOMPARE(loaded->callerWorkspaceName, QString("2"));
+        QCOMPARE(loaded->callerPid, 3926);
+
+        const auto stopRes = ShareSession::stopActiveShares(stateFile, cmdSockPath, fakeDump, fakeCliErr);
+        QCOMPARE(stopRes.destroyedStreams, 0);
+        QVERIFY(stopRes.clearedHighlight);
+        QVERIFY(stopRes.clearedState);
+        QVERIFY(stopRes.returnedToCaller);
+
+        {
+            QMutexLocker lock(&cmdsMutex);
+            bool focusedCaller = false;
+            for (const QString &c : receivedCmds) {
+                if (c.contains("hl.dsp.focus") && c.contains("0x56416cdca7e0"))
+                    focusedCaller = true;
+            }
+            QVERIFY(focusedCaller);
+        }
+
+        hyprThread.quit();
+        hyprThread.wait();
+    }
+
     void spawnDetachedCleanClosesInheritedNonCloexecPipes() {
         QTemporaryDir dir;
         const QString pidFile = dir.filePath("child.pid");

@@ -28,6 +28,7 @@ class IndicatorBackend : public QObject {
     Q_PROPERTY(bool streamActive READ streamActive NOTIFY streamActiveChanged)
     Q_PROPERTY(bool demoMode READ demoMode NOTIFY shareChanged)
     Q_PROPERTY(bool stopping READ stopping NOTIFY stoppingChanged)
+    Q_PROPERTY(QColor liveColor READ liveColor NOTIFY highlightColorChanged)
 
 public:
     struct PillPlacement {
@@ -81,6 +82,7 @@ public:
     bool demoMode() const { return m_demoMode; }
     bool streamActive() const { return m_streamActive; }
     bool stopping() const { return m_stopping; }
+    QColor liveColor() const { return QColor(m_primaryHighlightHex); }
 
     Q_INVOKABLE void setPillSize(int width, int height);
     Q_INVOKABLE void jumpToShared();
@@ -92,6 +94,7 @@ signals:
     void placementChanged();
     void streamActiveChanged();
     void stoppingChanged();
+    void highlightColorChanged();
     void finished();
 
 private:
@@ -116,8 +119,8 @@ private:
     QString m_pwDumpCmd;
     QString m_pwCliCmd;
 
-    QString m_primaryHighlightHex = QStringLiteral("#ff4d6d");
-    QString m_secondaryHighlightHex = QStringLiteral("#a855f7");
+    QString m_primaryHighlightHex = QStringLiteral("#ff3b30");
+    QString m_secondaryHighlightHex = QStringLiteral("#ff6259");
 
     int m_pillWidth = 320;
     int m_pillHeight = 36;

@@ -81,9 +81,22 @@ QScreen *findTargetScreen(const QString &monitorName) {
     return QGuiApplication::primaryScreen();
 }
 
+bool isVividRed(const QColor &c) {
+    if (!c.isValid())
+        return false;
+    const int hue = c.hsvHue();
+    const bool redHue = (hue >= 0 && (hue <= 22 || hue >= 335));
+    return redHue && c.hsvSaturationF() >= 0.45 && c.valueF() >= 0.55;
+}
+
 QColor themeRedColor(const Theme &theme) {
     const QColor red = theme.colors().value(QStringLiteral("red")).value<QColor>();
-    return red.isValid() ? red : QColor(QStringLiteral("#ff4d6d"));
+    if (isVividRed(red))
+        return red;
+    const QColor brightRed = theme.colors().value(QStringLiteral("bright_red")).value<QColor>();
+    if (isVividRed(brightRed))
+        return brightRed;
+    return QColor(QStringLiteral("#ff3b30"));
 }
 
 void setupLookCapture(QGuiApplication &app, QQmlApplicationEngine &engine, QQuickWindow *window,
@@ -130,7 +143,8 @@ int runIndicatorMode(QGuiApplication &app, bool useDemo, bool demoAway, bool win
     indicator.setLayerShellMode(useLayerShell);
 
     auto syncHighlightColors = [&theme, &indicator]() {
-        indicator.setHighlightColors(themeRedColor(theme), theme.accent());
+        const QColor red = themeRedColor(theme);
+        indicator.setHighlightColors(red, red.lighter(118));
     };
     syncHighlightColors();
     QObject::connect(&theme, &Theme::changed, &indicator, syncHighlightColors);
@@ -311,9 +325,11 @@ int main(int argc, char *argv[]) {
         const auto res = ShareSession::stopActiveShares();
         if (parser.isSet(jsonOpt)) {
             QJsonObject obj;
+            obj.insert(QStringLiteral("closedPortalSessions"), res.closedPortalSessions);
             obj.insert(QStringLiteral("destroyedStreams"), res.destroyedStreams);
             obj.insert(QStringLiteral("clearedState"), res.clearedState);
             obj.insert(QStringLiteral("clearedHighlight"), res.clearedHighlight);
+            obj.insert(QStringLiteral("returnedToCaller"), res.returnedToCaller);
             const QByteArray out = QJsonDocument(obj).toJson(QJsonDocument::Compact) + '\n';
             std::fwrite(out.constData(), 1, static_cast<size_t>(out.size()), stdout);
         }

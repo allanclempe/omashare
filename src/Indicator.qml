@@ -19,7 +19,7 @@ Window {
     Material.background: theme.background
     Material.foreground: theme.foreground
 
-    readonly property color liveColor: theme.colors.red ? theme.colors.red : "#ff4d6d"
+    readonly property color liveColor: shareIndicator.liveColor
     readonly property color liveForeground: {
         const lum = 0.2126 * liveColor.r + 0.7152 * liveColor.g + 0.0722 * liveColor.b
         return lum > 0.55 ? "#111111" : "#ffffff"

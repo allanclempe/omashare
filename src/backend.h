@@ -162,5 +162,10 @@ private:
     QString m_selectionOutput;
     ShareSession::ActiveShare m_lastCommittedShare;
     bool m_callerIsChromium = false;
+    quint64 m_callerWindowAddress = 0;
+    QString m_callerWorkspaceName;
+    bool m_callerIsSpecialWorkspace = false;
+    QString m_callerMonitorName;
+    qint64 m_callerPid = 0;
     bool m_canceled = false;
 };

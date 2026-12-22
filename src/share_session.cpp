@@ -2,6 +2,10 @@
 #include "hyprland_state.h"
 
 #include <QCoreApplication>
+#include <QDBusConnection>
+#include <QDBusInterface>
+#include <QDBusMessage>
+#include <QDBusReply>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -10,7 +14,10 @@
 #include <QJsonDocument>
 #include <QProcess>
 #include <QSaveFile>
+#include <QSet>
 #include <QStandardPaths>
+#include <QThread>
+#include <QXmlStreamReader>
 
 #include <cerrno>
 #include <csignal>
@@ -59,6 +66,16 @@ QJsonObject ActiveShare::toJson() const {
     obj.insert(QStringLiteral("autoFocus"), autoFocus);
     if (waitForBrowserConfirm)
         obj.insert(QStringLiteral("waitForBrowserConfirm"), true);
+    if (callerWindowAddress != 0)
+        obj.insert(QStringLiteral("callerWindowAddress"), Hypr::formatAddress(callerWindowAddress));
+    if (!callerWorkspaceName.isEmpty())
+        obj.insert(QStringLiteral("callerWorkspaceName"), callerWorkspaceName);
+    if (callerIsSpecialWorkspace)
+        obj.insert(QStringLiteral("callerIsSpecialWorkspace"), true);
+    if (!callerMonitorName.isEmpty())
+        obj.insert(QStringLiteral("callerMonitorName"), callerMonitorName);
+    if (callerPid > 0)
+        obj.insert(QStringLiteral("callerPid"), callerPid);
     return obj;
 }
 
@@ -84,6 +101,15 @@ ActiveShare ActiveShare::fromJson(const QJsonObject &obj) {
     s.indicatorPid = static_cast<qint64>(obj.value(QStringLiteral("indicatorPid")).toInteger(0));
     s.autoFocus = obj.value(QStringLiteral("autoFocus")).toBool(true);
     s.waitForBrowserConfirm = obj.value(QStringLiteral("waitForBrowserConfirm")).toBool(false);
+    const QJsonValue callerAddrVal = obj.value(QStringLiteral("callerWindowAddress"));
+    if (callerAddrVal.isString())
+        s.callerWindowAddress = Hypr::parseAddress(callerAddrVal.toString());
+    else if (callerAddrVal.isDouble())
+        s.callerWindowAddress = static_cast<quint64>(callerAddrVal.toInteger(0));
+    s.callerWorkspaceName = obj.value(QStringLiteral("callerWorkspaceName")).toString();
+    s.callerIsSpecialWorkspace = obj.value(QStringLiteral("callerIsSpecialWorkspace")).toBool(false);
+    s.callerMonitorName = obj.value(QStringLiteral("callerMonitorName")).toString();
+    s.callerPid = static_cast<qint64>(obj.value(QStringLiteral("callerPid")).toInteger(0));
     return s;
 }
 
@@ -235,6 +261,146 @@ bool focusTarget(const ActiveShare &share, const QString &hyprSocketPath) {
     return false;
 }
 
+bool focusCaller(const ActiveShare &share, const QString &hyprSocketPath) {
+    if (share.callerWindowAddress != 0) {
+        if (share.callerIsSpecialWorkspace && !share.callerWorkspaceName.isEmpty())
+            Hypr::focusWorkspace(share.callerWorkspaceName, true, hyprSocketPath);
+        if (Hypr::focusWindow(share.callerWindowAddress, hyprSocketPath))
+            return true;
+    }
+    if (!share.callerWorkspaceName.isEmpty())
+        return Hypr::focusWorkspace(share.callerWorkspaceName, share.callerIsSpecialWorkspace, hyprSocketPath);
+    if (!share.callerMonitorName.isEmpty())
+        return Hypr::focusMonitor(share.callerMonitorName, hyprSocketPath);
+    return false;
+}
+
+QStringList parseIntrospectChildNodes(const QString &xml) {
+    QStringList names;
+    QXmlStreamReader reader(xml);
+    int depth = 0;
+    while (!reader.atEnd()) {
+        const auto token = reader.readNext();
+        if (token == QXmlStreamReader::StartElement) {
+            if (reader.name() == QStringLiteral("node")) {
+                if (depth >= 1) {
+                    const QString name = reader.attributes().value(QStringLiteral("name")).toString();
+                    if (!name.isEmpty())
+                        names.push_back(name);
+                }
+                ++depth;
+            }
+        } else if (token == QXmlStreamReader::EndElement) {
+            if (reader.name() == QStringLiteral("node") && depth > 0)
+                --depth;
+        }
+    }
+    return names;
+}
+
+QString dbusSenderFromSessionPath(const QString &sessionPath) {
+    static const QString kPrefix = QStringLiteral("/org/freedesktop/portal/desktop/session/");
+    if (!sessionPath.startsWith(kPrefix))
+        return {};
+    const QString rest = sessionPath.mid(kPrefix.size());
+    const qsizetype slash = rest.indexOf(QLatin1Char('/'));
+    if (slash <= 0)
+        return {};
+    QString sender = rest.left(slash);
+    sender.replace(QLatin1Char('_'), QLatin1Char('.'));
+    if (!sender.startsWith(QLatin1Char(':')))
+        sender.prepend(QLatin1Char(':'));
+    return sender;
+}
+
+namespace {
+
+int closeXdphPortalSessions(const QVector<PortalStream> &streams, qint64 callerPid) {
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected())
+        return 0;
+
+    static const QString kService = QStringLiteral("org.freedesktop.impl.portal.desktop.hyprland");
+    static const QString kSessionRoot = QStringLiteral("/org/freedesktop/portal/desktop/session");
+
+    auto introspect = [&](const QString &path) -> QStringList {
+        QDBusInterface iface(kService, path, QStringLiteral("org.freedesktop.DBus.Introspectable"), bus);
+        if (!iface.isValid())
+            return {};
+        const QDBusReply<QString> reply = iface.call(QStringLiteral("Introspect"));
+        if (!reply.isValid())
+            return {};
+        return parseIntrospectChildNodes(reply.value());
+    };
+
+    QStringList sessionPaths;
+    for (const QString &senderDir : introspect(kSessionRoot)) {
+        const QString senderPath = kSessionRoot + QLatin1Char('/') + senderDir;
+        for (const QString &sessionId : introspect(senderPath))
+            sessionPaths.push_back(senderPath + QLatin1Char('/') + sessionId);
+    }
+    if (sessionPaths.isEmpty())
+        return 0;
+
+    auto senderPid = [&](const QString &sender) -> qint64 {
+        if (sender.isEmpty())
+            return 0;
+        QDBusInterface dbus(QStringLiteral("org.freedesktop.DBus"), QStringLiteral("/org/freedesktop/DBus"),
+                            QStringLiteral("org.freedesktop.DBus"), bus);
+        if (!dbus.isValid())
+            return 0;
+        const QDBusReply<uint> reply = dbus.call(QStringLiteral("GetConnectionUnixProcessID"), sender);
+        return reply.isValid() ? static_cast<qint64>(reply.value()) : 0;
+    };
+
+    auto closeOne = [&](const QString &path) -> bool {
+        QDBusMessage msg = QDBusMessage::createMethodCall(
+            kService, path, QStringLiteral("org.freedesktop.impl.portal.Session"), QStringLiteral("Close"));
+        const QDBusMessage reply = bus.call(msg, QDBus::Block, 1500);
+        return reply.type() == QDBusMessage::ReplyMessage;
+    };
+
+    // Prioritize sessions belonging to the initiating app or clearly screencast-named
+    // sessions (e.g. Chromium/WebRTC `webrtc_session*`, `screencast`, `pipewire`),
+    // avoiding unrelated GlobalShortcuts/InputCapture sessions unless streams persist.
+    QStringList prioritized;
+    QStringList fallback;
+    for (const QString &path : sessionPaths) {
+        const QString lower = path.toLower();
+        const bool nameMatches = lower.contains(QStringLiteral("webrtc"))
+            || lower.contains(QStringLiteral("screencast")) || lower.contains(QStringLiteral("pipewire"));
+        bool pidMatches = false;
+        if (callerPid > 0) {
+            const qint64 pid = senderPid(dbusSenderFromSessionPath(path));
+            pidMatches = (pid > 0 && pid == callerPid);
+        }
+        if (nameMatches || pidMatches)
+            prioritized.push_back(path);
+        else
+            fallback.push_back(path);
+    }
+
+    int closed = 0;
+    for (const QString &path : prioritized) {
+        if (closeOne(path))
+            ++closed;
+    }
+
+    if (!fallback.isEmpty() && !streams.isEmpty()) {
+        if (closed > 0)
+            QThread::msleep(120);
+        if (!queryActivePortalStreams().isEmpty()) {
+            for (const QString &path : fallback) {
+                if (closeOne(path))
+                    ++closed;
+            }
+        }
+    }
+    return closed;
+}
+
+} // namespace
+
 bool isIndicatorProcessAlive(qint64 pid) {
     if (pid <= 1)
         return false;
@@ -283,19 +449,37 @@ bool prepareResumeForLiveStream(const QString &statePath, const QString &lastSta
     if (!last.has_value() || !last->isValid())
         return false;
 
-    // For window shares, verify the target window still exists in Hyprland before resuming.
-    if (last->type == QStringLiteral("window") && last->windowAddress != 0) {
-        const Hypr::Snapshot snap = Hypr::queryLiveSnapshot(hyprSocketPath);
-        if (!snap.clients.isEmpty()) {
-            bool found = false;
-            for (const Hypr::ClientInfo &c : snap.clients) {
-                if (c.address == last->windowAddress) {
-                    found = true;
-                    break;
-                }
+    // For window shares, verify the target window still exists in Hyprland before resuming,
+    // and refresh the initiating caller window from the currently focused client if different.
+    const Hypr::Snapshot snap = Hypr::queryLiveSnapshot(hyprSocketPath);
+    if (last->type == QStringLiteral("window") && last->windowAddress != 0 && !snap.clients.isEmpty()) {
+        bool found = false;
+        for (const Hypr::ClientInfo &c : snap.clients) {
+            if (c.address == last->windowAddress) {
+                found = true;
+                break;
             }
-            if (!found)
-                return false;
+        }
+        if (!found)
+            return false;
+    }
+    const Hypr::ClientInfo *focusedClient = nullptr;
+    for (const Hypr::ClientInfo &c : snap.clients) {
+        if (!c.mapped)
+            continue;
+        if (!focusedClient || c.focusHistoryId < focusedClient->focusHistoryId)
+            focusedClient = &c;
+    }
+    if (focusedClient && focusedClient->address != 0 && focusedClient->address != last->windowAddress) {
+        last->callerWindowAddress = focusedClient->address;
+        last->callerWorkspaceName = focusedClient->workspaceName;
+        last->callerIsSpecialWorkspace = focusedClient->isSpecialWorkspace;
+        last->callerPid = focusedClient->pid;
+        for (const Hypr::MonitorInfo &m : snap.monitors) {
+            if (!m.disabled && m.id == focusedClient->monitorId) {
+                last->callerMonitorName = m.name;
+                break;
+            }
         }
     }
 
@@ -370,14 +554,31 @@ StopResult stopActiveShares(const QString &statePath, const QString &hyprSocketP
     StopResult result;
     const auto saved = load(statePath);
 
-    const QVector<PortalStream> streams = queryActivePortalStreams(pwDumpCmd);
+    QVector<PortalStream> streams = queryActivePortalStreams(pwDumpCmd);
+
+    // Primary stop mechanism: ask xdg-desktop-portal-hyprland itself to close the
+    // active portal session(s) over D-Bus. External `pw-cli destroy` cannot destroy
+    // another client's PipeWire stream (it prints an error and exits 0), leaving the
+    // portal session and browser WebRTC capture running.
+    if (pwDumpCmd.isEmpty() && (!streams.isEmpty() || saved.has_value())) {
+        const qint64 callerPid = saved.has_value() ? saved->callerPid : 0;
+        result.closedPortalSessions = closeXdphPortalSessions(streams, callerPid);
+        if (result.closedPortalSessions > 0) {
+            QThread::msleep(120);
+            streams = queryActivePortalStreams(pwDumpCmd);
+        }
+    }
+
     const QString pwCli = resolvedCommand(pwCliCmd, QStringLiteral("pw-cli"));
     if (!pwCli.isEmpty()) {
         for (const PortalStream &stream : streams) {
             QProcess proc;
             proc.start(pwCli, {QStringLiteral("destroy"), QString::number(stream.nodeId)});
             if (proc.waitForFinished(2500) && proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0) {
-                ++result.destroyedStreams;
+                const QByteArray errOut = proc.readAllStandardError();
+                const QByteArray stdOut = proc.readAllStandardOutput();
+                if (!errOut.contains("Error:") && !stdOut.contains("Error:"))
+                    ++result.destroyedStreams;
             } else {
                 proc.kill();
                 proc.waitForFinished(300);
@@ -393,6 +594,10 @@ StopResult stopActiveShares(const QString &statePath, const QString &hyprSocketP
         terminateIndicatorProcess(saved->indicatorPid);
 
     result.clearedState = clear(statePath);
+
+    if (saved.has_value())
+        result.returnedToCaller = focusCaller(*saved, hyprSocketPath);
+
     return result;
 }
 

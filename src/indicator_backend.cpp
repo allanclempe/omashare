@@ -267,12 +267,13 @@ IndicatorBackend::PillPlacement IndicatorBackend::computePillPlacement(const Sha
 }
 
 void IndicatorBackend::setHighlightColors(const QColor &primary, const QColor &secondary) {
-    const QString p = primary.isValid() ? primary.name(QColor::HexRgb) : QStringLiteral("#ff4d6d");
-    const QString s = secondary.isValid() ? secondary.name(QColor::HexRgb) : QStringLiteral("#a855f7");
+    const QString p = primary.isValid() ? primary.name(QColor::HexRgb) : QStringLiteral("#ff3b30");
+    const QString s = secondary.isValid() ? secondary.name(QColor::HexRgb) : QStringLiteral("#ff6259");
     if (m_primaryHighlightHex == p && m_secondaryHighlightHex == s)
         return;
     m_primaryHighlightHex = p;
     m_secondaryHighlightHex = s;
+    emit highlightColorChanged();
     if (!m_demoMode && m_streamActive && m_share.isValid() && !m_stopping)
         applyHyprlandRules();
 }

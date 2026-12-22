@@ -26,6 +26,11 @@ struct ActiveShare {
     qint64 indicatorPid = 0;
     bool autoFocus = true;
     bool waitForBrowserConfirm = false;
+    quint64 callerWindowAddress = 0;
+    QString callerWorkspaceName;
+    bool callerIsSpecialWorkspace = false;
+    QString callerMonitorName;
+    qint64 callerPid = 0;
 
     bool isValid() const { return !type.isEmpty(); }
     QJsonObject toJson() const;
@@ -40,9 +45,11 @@ struct PortalStream {
 };
 
 struct StopResult {
+    int closedPortalSessions = 0;
     int destroyedStreams = 0;
     bool clearedState = false;
     bool clearedHighlight = false;
+    bool returnedToCaller = false;
 };
 
 // Default runtime state paths under `$XDG_RUNTIME_DIR/omashare/`.
@@ -64,6 +71,15 @@ QVector<PortalStream> queryActivePortalStreams(const QString &pwDumpCmd = {});
 
 // Focus the shared window, workspace, or monitor in Hyprland.
 bool focusTarget(const ActiveShare &share, const QString &hyprSocketPath = {});
+
+// Focus back to the window, workspace, or monitor that initiated the share.
+bool focusCaller(const ActiveShare &share, const QString &hyprSocketPath = {});
+
+// Parse child `<node name="..."/>` elements from D-Bus Introspection XML.
+QStringList parseIntrospectChildNodes(const QString &xml);
+
+// Extract D-Bus unique sender name (`:1.47`) from a portal session object path.
+QString dbusSenderFromSessionPath(const QString &sessionPath);
 
 // Check whether a PID belongs to a live `omashare` process.
 bool isIndicatorProcessAlive(qint64 pid);

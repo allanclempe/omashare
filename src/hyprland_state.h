@@ -67,6 +67,7 @@ struct ClientInfo {
     QVector<quint64> groupedAddresses;
     int x = 0;
     int y = 0;
+    qint64 pid = 0;
 };
 
 struct Snapshot {

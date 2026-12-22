@@ -411,6 +411,7 @@ Snapshot parseSnapshot(const QByteArray &monitorsJson, const QByteArray &workspa
         const QJsonValue fsVal = obj.value(QStringLiteral("fullscreen"));
         c.fullscreen = fsVal.isBool() ? fsVal.toBool() : (fsVal.toInt(0) != 0);
         c.focusHistoryId = obj.value(QStringLiteral("focusHistoryID")).toInt(999999);
+        c.pid = static_cast<qint64>(obj.value(QStringLiteral("pid")).toInteger(0));
         const QJsonArray atArr = obj.value(QStringLiteral("at")).toArray();
         if (atArr.size() == 2) {
             c.x = atArr[0].toInt();
