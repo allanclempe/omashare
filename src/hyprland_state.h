@@ -68,6 +68,7 @@ struct ClientInfo {
     int x = 0;
     int y = 0;
     qint64 pid = 0;
+    int openOrder = 0;
 };
 
 struct Snapshot {
@@ -98,6 +99,7 @@ struct EnrichedWindow {
     int focusHistoryId = 999999;
     int width = 0;
     int height = 0;
+    int openOrder = 999999;
     QString previewKey;
 };
 

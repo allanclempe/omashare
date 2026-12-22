@@ -36,8 +36,8 @@
 
 namespace {
 
-constexpr int kThumbnailMaxWidth = 640;
-constexpr int kThumbnailMaxHeight = 360;
+constexpr int kThumbnailMaxWidth = 1280;
+constexpr int kThumbnailMaxHeight = 960;
 constexpr int kConstraintsTimeoutMs = 450;
 constexpr int kFrameTimeoutMs = 650;
 
@@ -494,17 +494,20 @@ QImage captureFromSource(WaylandContext &ctx, ext_image_capture_source_v1 *sourc
 
 QImage paintSyntheticPreview(const QString &title, const QString &subtitle, const QColor &bg, const QColor &fg,
                              const QColor &accent, int styleSeed, bool isWorkspace) {
-    QImage img(480, 270, QImage::Format_ARGB32);
+    QImage img(960, 600, QImage::Format_ARGB32);
     img.fill(Qt::transparent);
 
     QPainter p(&img);
     p.setRenderHint(QPainter::Antialiasing, true);
+    p.setRenderHint(QPainter::TextAntialiasing, true);
+    p.scale(2.0, 2.0);
+    const QRect logicalRect(0, 0, 480, 300);
 
     const QColor surface = bg.lightness() < 128 ? bg.lighter(128) : bg.darker(106);
     const QColor cardBg = bg.lightness() < 128 ? bg.lighter(155) : bg.darker(114);
-    const QColor muted(fg.red(), fg.green(), fg.blue(), 110);
+    const QColor muted(fg.red(), fg.green(), fg.blue(), 130);
 
-    p.fillRect(img.rect(), surface);
+    p.fillRect(logicalRect, surface);
 
     if (isWorkspace) {
         // Miniature tiled workspace grid.

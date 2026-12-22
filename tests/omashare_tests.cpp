@@ -303,38 +303,38 @@ private slots:
         QCOMPARE(catalog.outputs.size(), 1);
         QCOMPARE(catalog.outputs[0].displayName, QString("Odyssey G7"));
 
-        // Expected window order:
-        // WS 2 (active) first, with group [0x200 (tab 1/2), 0x201 (hidden tab 2/2)]
-        // kept contiguous before zed (focus 1), then WS 1 (inactive), then special:qconsole.
+        // Expected window order (Hyprland workspace + opened order):
+        // WS 1 first, then WS 2 with group [0x200 (tab 1/2), 0x201 (hidden tab 2/2)]
+        // kept contiguous in opened order before zed (0x202), then special:qconsole.
         QCOMPARE(catalog.windows.size(), 5);
-        QCOMPARE(catalog.windows[0].title, QString("Tab One"));
-        QVERIFY(catalog.windows[0].isActiveWorkspace);
-        QVERIFY(catalog.windows[0].isGrouped);
-        QCOMPARE(catalog.windows[0].groupIndex, 1);
-        QCOMPARE(catalog.windows[0].groupSize, 2);
-        QVERIFY(!catalog.windows[0].isHiddenInGroup);
+        QCOMPARE(catalog.windows[0].title, QString("Signal"));
+        QCOMPARE(catalog.windows[0].workspaceName, QString("1"));
+        QVERIFY(!catalog.windows[0].isActiveWorkspace);
 
-        QCOMPARE(catalog.windows[1].title, QString("Hidden Terminal"));
+        QCOMPARE(catalog.windows[1].title, QString("Tab One"));
+        QVERIFY(catalog.windows[1].isActiveWorkspace);
         QVERIFY(catalog.windows[1].isGrouped);
-        QCOMPARE(catalog.windows[1].groupIndex, 2);
+        QCOMPARE(catalog.windows[1].groupIndex, 1);
         QCOMPARE(catalog.windows[1].groupSize, 2);
-        QVERIFY(catalog.windows[1].isHiddenInGroup);
+        QVERIFY(!catalog.windows[1].isHiddenInGroup);
 
-        QCOMPARE(catalog.windows[2].title, QString("Editor"));
-        QVERIFY(!catalog.windows[2].isGrouped);
+        QCOMPARE(catalog.windows[2].title, QString("Hidden Terminal"));
+        QVERIFY(catalog.windows[2].isGrouped);
+        QCOMPARE(catalog.windows[2].groupIndex, 2);
+        QCOMPARE(catalog.windows[2].groupSize, 2);
+        QVERIFY(catalog.windows[2].isHiddenInGroup);
 
-        QCOMPARE(catalog.windows[3].title, QString("Signal"));
-        QCOMPARE(catalog.windows[3].workspaceName, QString("1"));
-        QVERIFY(!catalog.windows[3].isActiveWorkspace);
+        QCOMPARE(catalog.windows[3].title, QString("Editor"));
+        QVERIFY(!catalog.windows[3].isGrouped);
 
         QCOMPARE(catalog.windows[4].title, QString("Notes"));
         QVERIFY(catalog.windows[4].isSpecialWorkspace);
 
-        // Workspaces sort: active WS 2 first, WS 1 second, special:qconsole last.
+        // Workspaces sort: natural Hyprland order WS 1, WS 2, then special:qconsole.
         QCOMPARE(catalog.workspaces.size(), 3);
-        QCOMPARE(catalog.workspaces[0].name, QString("2"));
-        QVERIFY(catalog.workspaces[0].isActive);
-        QCOMPARE(catalog.workspaces[1].name, QString("1"));
+        QCOMPARE(catalog.workspaces[0].name, QString("1"));
+        QCOMPARE(catalog.workspaces[1].name, QString("2"));
+        QVERIFY(catalog.workspaces[1].isActive);
         QCOMPARE(catalog.workspaces[2].name, QString("special:qconsole"));
         QVERIFY(catalog.workspaces[2].isSpecial);
     }

@@ -47,13 +47,13 @@ bool parseOptionalInt(const QString &text, int &out) {
 int workspaceSortBucket(const QString &wsName, bool isSpecial, bool isActive, bool isOnFocusedMonitor) {
     if (wsName.isEmpty())
         return 4;
-    if (isActive && isOnFocusedMonitor && !isSpecial)
-        return 0;
-    if (isActive && !isSpecial)
-        return 1;
+    // Preserve Hyprland's natural workspace order: numbered/normal workspaces first
+    // (1, 2, 3, ... matching the bar), followed by special workspaces, then unknown.
+    (void)isActive;
+    (void)isOnFocusedMonitor;
     if (!isSpecial)
-        return 2;
-    return 3;
+        return 0;
+    return 1;
 }
 
 QString shortOutputName(const MonitorInfo &mon) {
@@ -413,9 +413,11 @@ Snapshot parseSnapshot(const QByteArray &monitorsJson, const QByteArray &workspa
     }
 
     const auto cliArray = QJsonDocument::fromJson(clientsJson).array();
+    int clientIndex = 0;
     for (const QJsonValue &val : cliArray) {
         const QJsonObject obj = val.toObject();
         ClientInfo c;
+        c.openOrder = clientIndex++;
         c.address = parseAddress(obj.value(QStringLiteral("address")).toString());
         c.windowClass = obj.value(QStringLiteral("class")).toString();
         c.initialClass = obj.value(QStringLiteral("initialClass")).toString();
@@ -656,6 +658,7 @@ Catalog buildCatalog(const QVector<Xdph::WindowEntry> &xdphWindows,
             w.isFloating = client->floating;
             w.isFullscreen = client->fullscreen;
             w.focusHistoryId = client->focusHistoryId;
+            w.openOrder = client->openOrder;
             w.width = client->width;
             w.height = client->height;
         } else if (!hypr.clients.isEmpty()) {
@@ -666,13 +669,13 @@ Catalog buildCatalog(const QVector<Xdph::WindowEntry> &xdphWindows,
         catalog.windows.push_back(std::move(w));
     }
 
-    // Compute per-group minimum focusHistoryId so tabs in the same group stay
-    // adjacent and sort at the position of their most recently used tab.
-    QHash<quint64, int> groupBestFocus;
+    // Compute per-group minimum openOrder so tabs in the same Hyprland tab group
+    // stay adjacent at the position where the group was opened.
+    QHash<quint64, int> groupOpenOrder;
     for (const EnrichedWindow &w : catalog.windows) {
         if (w.isGrouped && w.groupId != 0) {
-            const int prev = groupBestFocus.value(w.groupId, 999999);
-            groupBestFocus.insert(w.groupId, std::min(prev, w.focusHistoryId));
+            const int prev = groupOpenOrder.value(w.groupId, 999999);
+            groupOpenOrder.insert(w.groupId, std::min(prev, w.openOrder));
         }
     }
 
@@ -688,10 +691,10 @@ Catalog buildCatalog(const QVector<Xdph::WindowEntry> &xdphWindows,
             return a.workspaceName < b.workspaceName;
         }
 
-        const int focusA = (a.isGrouped && a.groupId != 0) ? groupBestFocus.value(a.groupId, a.focusHistoryId) : a.focusHistoryId;
-        const int focusB = (b.isGrouped && b.groupId != 0) ? groupBestFocus.value(b.groupId, b.focusHistoryId) : b.focusHistoryId;
-        if (focusA != focusB)
-            return focusA < focusB;
+        const int orderA = (a.isGrouped && a.groupId != 0) ? groupOpenOrder.value(a.groupId, a.openOrder) : a.openOrder;
+        const int orderB = (b.isGrouped && b.groupId != 0) ? groupOpenOrder.value(b.groupId, b.openOrder) : b.openOrder;
+        if (orderA != orderB)
+            return orderA < orderB;
 
         if (a.isGrouped && b.isGrouped && a.groupId == b.groupId)
             return a.groupIndex < b.groupIndex;

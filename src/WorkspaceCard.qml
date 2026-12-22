@@ -10,7 +10,9 @@ Rectangle {
     required property bool selected
     required property int previewRevision
     required property color cardBackground
+    required property color cardHoverBackground
     required property color previewBackground
+    required property color selectionColor
     required property color subtleBorder
     required property color mutedText
 
@@ -24,25 +26,28 @@ Rectangle {
                                                : qsTr("Workspace %1").arg(item.displayName || item.name)
     readonly property var summaryList: item.windowSummaries || []
 
-    implicitHeight: 226
-    radius: theme.radius
-    color: selected ? Qt.alpha(theme.accent, theme.light ? 0.14 : 0.16)
-                    : (mouse.containsMouse ? Qt.alpha(theme.foreground, 0.06) : cardBackground)
+    implicitHeight: Math.round(Math.max(220, Math.min(316, width * 0.54)) + 68)
+    radius: Math.max(4, theme.radius)
+    color: selected ? Qt.tint(theme.background, Qt.alpha(selectionColor, theme.light ? 0.10 : 0.14))
+                    : (mouse.containsMouse ? cardHoverBackground : cardBackground)
     border.width: selected ? 2 : 1
-    border.color: selected ? theme.accent : (mouse.containsMouse ? Qt.alpha(theme.accent, 0.55) : subtleBorder)
+    border.color: selected ? selectionColor
+                           : (mouse.containsMouse ? Qt.alpha(theme.foreground, theme.light ? 0.24 : 0.28) : subtleBorder)
+
+    Behavior on border.color { ColorAnimation { duration: 90 } }
 
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: 10
-        spacing: 8
+        spacing: 9
 
         Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            radius: Math.min(4, theme.radius)
+            radius: Math.max(2, Math.min(6, theme.radius))
             color: card.previewBackground
             border.width: 1
-            border.color: Qt.alpha(theme.foreground, 0.08)
+            border.color: Qt.alpha(theme.foreground, theme.light ? 0.08 : 0.09)
             clip: true
 
             Image {
@@ -50,10 +55,12 @@ Rectangle {
                 anchors.margins: 2
                 visible: card.hasPreview
                 source: card.hasPreview ? ("image://preview/" + card.encodedKey + "?v=" + card.previewRevision) : ""
+                sourceSize.width: Math.max(1, Math.round(width * Screen.devicePixelRatio))
+                sourceSize.height: Math.max(1, Math.round(height * Screen.devicePixelRatio))
                 fillMode: Image.PreserveAspectFit
                 asynchronous: true
                 smooth: true
-                mipmap: true
+                mipmap: false
             }
 
             Label {
@@ -71,17 +78,30 @@ Rectangle {
                 anchors.left: parent.left
                 anchors.margins: 8
                 radius: Math.min(4, theme.radius)
-                color: theme.accent
-                implicitWidth: currentLabel.implicitWidth + 12
-                implicitHeight: currentLabel.implicitHeight + 6
+                color: Qt.alpha(theme.background, 0.88)
+                border.width: 1
+                border.color: Qt.alpha(card.selectionColor, 0.65)
+                implicitWidth: currentRow.implicitWidth + 12
+                implicitHeight: currentRow.implicitHeight + 6
 
-                Label {
-                    id: currentLabel
+                RowLayout {
+                    id: currentRow
                     anchors.centerIn: parent
-                    text: qsTr("Current")
-                    font.pixelSize: 10
-                    font.bold: true
-                    color: theme.accentForeground
+                    spacing: 5
+
+                    Rectangle {
+                        Layout.preferredWidth: 6
+                        Layout.preferredHeight: 6
+                        radius: 3
+                        color: card.selectionColor
+                    }
+
+                    Label {
+                        text: qsTr("Current")
+                        font.pixelSize: 10
+                        font.bold: true
+                        color: theme.foreground
+                    }
                 }
             }
 
@@ -91,11 +111,11 @@ Rectangle {
                 anchors.right: parent.right
                 anchors.margins: 8
                 radius: Math.min(4, theme.radius)
-                color: Qt.alpha(theme.background, 0.86)
+                color: Qt.alpha(theme.background, 0.88)
                 border.width: 1
-                border.color: Qt.alpha(theme.foreground, 0.2)
+                border.color: Qt.alpha(theme.foreground, 0.18)
                 implicitWidth: monLabel.implicitWidth + 10
-                implicitHeight: monLabel.implicitHeight + 4
+                implicitHeight: monLabel.implicitHeight + 5
 
                 Label {
                     id: monLabel
@@ -119,7 +139,7 @@ Rectangle {
                     Layout.fillWidth: true
                     text: card.workspaceHeading
                     font.pixelSize: 13
-                    font.bold: true
+                    font.weight: Font.DemiBold
                     color: theme.foreground
                     elide: Text.ElideRight
                 }
@@ -127,13 +147,13 @@ Rectangle {
                 Label {
                     text: qsTr("%Ln windows", "", card.item.windowCount || 0)
                     font.pixelSize: 11
-                    color: card.selected ? theme.accent : card.mutedText
+                    color: card.selected ? card.selectionColor : card.mutedText
                 }
             }
 
             Label {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 30
+                Layout.preferredHeight: 28
                 text: card.summaryList.length > 0 ? card.summaryList.join(" · ") : qsTr("Empty workspace")
                 font.pixelSize: 11
                 color: card.mutedText
