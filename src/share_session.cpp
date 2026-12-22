@@ -57,6 +57,8 @@ QJsonObject ActiveShare::toJson() const {
     if (indicatorPid > 0)
         obj.insert(QStringLiteral("indicatorPid"), indicatorPid);
     obj.insert(QStringLiteral("autoFocus"), autoFocus);
+    if (waitForBrowserConfirm)
+        obj.insert(QStringLiteral("waitForBrowserConfirm"), true);
     return obj;
 }
 
@@ -81,6 +83,7 @@ ActiveShare ActiveShare::fromJson(const QJsonObject &obj) {
     s.startedAtMs = static_cast<qint64>(obj.value(QStringLiteral("startedAtMs")).toInteger(0));
     s.indicatorPid = static_cast<qint64>(obj.value(QStringLiteral("indicatorPid")).toInteger(0));
     s.autoFocus = obj.value(QStringLiteral("autoFocus")).toBool(true);
+    s.waitForBrowserConfirm = obj.value(QStringLiteral("waitForBrowserConfirm")).toBool(false);
     return s;
 }
 
@@ -89,6 +92,13 @@ QString defaultStatePath() {
     if (runtime.isEmpty())
         runtime = QDir::tempPath() + QStringLiteral("/omashare-") + QString::number(static_cast<qulonglong>(::getuid()));
     return runtime + QStringLiteral("/omashare/active.json");
+}
+
+QString defaultLastStatePath() {
+    QString runtime = qEnvironmentVariable("XDG_RUNTIME_DIR");
+    if (runtime.isEmpty())
+        runtime = QDir::tempPath() + QStringLiteral("/omashare-") + QString::number(static_cast<qulonglong>(::getuid()));
+    return runtime + QStringLiteral("/omashare/last.json");
 }
 
 bool save(const ActiveShare &share, const QString &statePath) {
@@ -130,6 +140,19 @@ bool clear(const QString &statePath) {
     if (!QFileInfo::exists(path))
         return false;
     return QFile::remove(path);
+}
+
+bool saveLast(const ActiveShare &share, const QString &lastStatePath) {
+    ActiveShare copy = share;
+    copy.indicatorPid = 0;
+    copy.waitForBrowserConfirm = false;
+    const QString path = lastStatePath.isEmpty() ? defaultLastStatePath() : lastStatePath;
+    return save(copy, path);
+}
+
+std::optional<ActiveShare> loadLast(const QString &lastStatePath) {
+    const QString path = lastStatePath.isEmpty() ? defaultLastStatePath() : lastStatePath;
+    return load(path);
 }
 
 QVector<PortalStream> parsePortalStreams(const QByteArray &pwDumpJson) {
@@ -212,20 +235,74 @@ bool focusTarget(const ActiveShare &share, const QString &hyprSocketPath) {
     return false;
 }
 
+bool isIndicatorProcessAlive(qint64 pid) {
+    if (pid <= 1)
+        return false;
+    if (::kill(static_cast<pid_t>(pid), 0) != 0 && errno != EPERM)
+        return false;
+    QFile cmdline(QStringLiteral("/proc/%1/cmdline").arg(pid));
+    if (!cmdline.open(QIODevice::ReadOnly))
+        return false;
+    return cmdline.readAll().contains("omashare");
+}
+
 bool terminateIndicatorProcess(qint64 pid) {
     const qint64 selfPid = QCoreApplication::applicationPid();
     if (pid <= 1 || pid == selfPid)
         return false;
 
-    // Verify the PID still belongs to omashare before signalling it.
-    QFile cmdline(QStringLiteral("/proc/%1/cmdline").arg(pid));
-    if (!cmdline.open(QIODevice::ReadOnly))
-        return false;
-    const QByteArray raw = cmdline.readAll();
-    if (!raw.contains("omashare"))
+    if (!isIndicatorProcessAlive(pid))
         return false;
 
     return ::kill(static_cast<pid_t>(pid), SIGTERM) == 0;
+}
+
+bool prepareResumeForLiveStream(const QString &statePath, const QString &lastStatePath,
+                                const QString &hyprSocketPath, const QString &pwDumpCmd) {
+    const QVector<PortalStream> streams = queryActivePortalStreams(pwDumpCmd);
+    bool hasLiveStream = false;
+    for (const PortalStream &s : streams) {
+        if (s.state.isEmpty() || s.state == QStringLiteral("running") || s.state == QStringLiteral("idle")) {
+            hasLiveStream = true;
+            break;
+        }
+    }
+    if (!hasLiveStream)
+        return false;
+
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (const auto active = load(statePath)) {
+        if (isIndicatorProcessAlive(active->indicatorPid))
+            return false;
+        // Picker just saved active.json and is starting its own indicator.
+        if (active->startedAtMs > 0 && (now - active->startedAtMs) < 3000)
+            return false;
+    }
+
+    auto last = loadLast(lastStatePath);
+    if (!last.has_value() || !last->isValid())
+        return false;
+
+    // For window shares, verify the target window still exists in Hyprland before resuming.
+    if (last->type == QStringLiteral("window") && last->windowAddress != 0) {
+        const Hypr::Snapshot snap = Hypr::queryLiveSnapshot(hyprSocketPath);
+        if (!snap.clients.isEmpty()) {
+            bool found = false;
+            for (const Hypr::ClientInfo &c : snap.clients) {
+                if (c.address == last->windowAddress) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found)
+                return false;
+        }
+    }
+
+    last->indicatorPid = 0;
+    last->startedAtMs = now;
+    last->waitForBrowserConfirm = false;
+    return save(*last, statePath);
 }
 
 bool spawnDetachedClean(const QString &program, const QStringList &args) {

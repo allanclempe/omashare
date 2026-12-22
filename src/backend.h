@@ -161,5 +161,6 @@ private:
 
     QString m_selectionOutput;
     ShareSession::ActiveShare m_lastCommittedShare;
+    bool m_callerIsChromium = false;
     bool m_canceled = false;
 };

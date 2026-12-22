@@ -64,7 +64,7 @@ bool isHeadlessFlag(int argc, char *argv[]) {
         if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0
             || std::strcmp(argv[i], "--version") == 0 || std::strcmp(argv[i], "-v") == 0
             || std::strcmp(argv[i], "--stop") == 0 || std::strcmp(argv[i], "--focus-active") == 0
-            || std::strcmp(argv[i], "--status") == 0) {
+            || std::strcmp(argv[i], "--status") == 0 || std::strcmp(argv[i], "--ensure-indicator") == 0) {
             return true;
         }
     }
@@ -115,6 +115,9 @@ void setupLookCapture(QGuiApplication &app, QQmlApplicationEngine &engine, QQuic
 
 int runIndicatorMode(QGuiApplication &app, bool useDemo, bool demoAway, bool windowed, const QString &lookShot) {
     installSignalQuitHandler(app);
+    // Keep the event loop alive across any layer-shell hide/reconfigure;
+    // exit is driven explicitly by IndicatorBackend::finished or Unix signals.
+    app.setQuitOnLastWindowClosed(false);
     QQuickStyle::setStyle(QStringLiteral("Material"));
 
     Translator translator;
@@ -231,6 +234,8 @@ int runIndicatorMode(QGuiApplication &app, bool useDemo, bool demoAway, bool win
 } // namespace
 
 int main(int argc, char *argv[]) {
+    const bool hadOriginalQpa = qEnvironmentVariableIsSet("QT_QPA_PLATFORM");
+    const QByteArray originalQpa = qgetenv("QT_QPA_PLATFORM");
     if (isHeadlessFlag(argc, argv))
         qputenv("QT_QPA_PLATFORM", "offscreen");
 
@@ -269,6 +274,8 @@ int main(int argc, char *argv[]) {
                                       QStringLiteral("Jump to the currently shared window, workspace, or display."));
     QCommandLineOption statusOpt(QStringLiteral("status"),
                                  QStringLiteral("Report whether a portal screen share is active."));
+    QCommandLineOption ensureIndicatorOpt(QStringLiteral("ensure-indicator"),
+                                          QStringLiteral("Start the indicator from the last selected target if a portal share resumed via restore token."));
     QCommandLineOption jsonOpt(QStringLiteral("json"),
                                QStringLiteral("Format --status or --stop output as JSON."));
 
@@ -282,8 +289,23 @@ int main(int argc, char *argv[]) {
     parser.addOption(stopOpt);
     parser.addOption(focusActiveOpt);
     parser.addOption(statusOpt);
+    parser.addOption(ensureIndicatorOpt);
     parser.addOption(jsonOpt);
     parser.process(app);
+
+    if (parser.isSet(ensureIndicatorOpt)) {
+        if (ShareSession::prepareResumeForLiveStream()) {
+            // Restore original QT_QPA_PLATFORM so the detached indicator connects
+            // to Wayland instead of inheriting our headless "offscreen" override.
+            if (hadOriginalQpa)
+                qputenv("QT_QPA_PLATFORM", originalQpa);
+            else
+                qunsetenv("QT_QPA_PLATFORM");
+            ShareSession::spawnDetachedClean(QCoreApplication::applicationFilePath(),
+                                             {QStringLiteral("--indicator")});
+        }
+        return 0;
+    }
 
     if (parser.isSet(stopOpt)) {
         const auto res = ShareSession::stopActiveShares();
@@ -410,6 +432,7 @@ int main(int argc, char *argv[]) {
                                          Hypr::clearWindowHighlight(previous->windowAddress);
                                      }
                                      ShareSession::save(share);
+                                     ShareSession::saveLast(share);
 
                                      if (launchIndicator) {
                                          // Close all inherited FDs >= 3 (including pipes leaked by

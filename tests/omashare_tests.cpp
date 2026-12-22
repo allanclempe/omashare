@@ -790,15 +790,16 @@ private slots:
         received.clear();
         QVERIFY(runInWorker([sockName] { return Hypr::applyWindowHighlight(0x1001, "#ff4d6d", "#7aa2f7", sockName); }));
         QCOMPARE(received.size(), 3);
-        QVERIFY(received[0].contains("omashare-active-highlight") && received[0].contains("focus = true")
-                && received[0].contains("rgba(ff4d6dff)") && received[0].contains("border_size = 4"));
-        QVERIFY(received[1].contains("omashare-active-highlight-inactive") && received[1].contains("focus = false"));
+        QVERIFY(received[0].contains("omashare-highlight-active") && received[0].contains("focus = true")
+                && received[0].contains("rgba(ff4d6dff)") && !received[0].contains("border_size"));
+        QVERIFY(received[1].contains("omashare-highlight-inactive") && received[1].contains("focus = false")
+                && !received[1].contains("border_size"));
         QVERIFY(received[2].contains("tag = \"+omashare-active\"") && received[2].contains("address:0x1001"));
 
         received.clear();
         QVERIFY(runInWorker([sockName] { return Hypr::clearWindowHighlight(0x1001, sockName); }));
-        QVERIFY(received[0].contains("enabled = false"));
-        QVERIFY(received[1].contains("enabled = false"));
+        QVERIFY(received[0].contains("omashare-highlight-active") && received[0].contains("enabled = false"));
+        QVERIFY(received[1].contains("omashare-highlight-inactive") && received[1].contains("enabled = false"));
         QVERIFY(received.contains(QStringLiteral("eval hl.dispatch(hl.dsp.window.tag({ tag = \"-omashare-active\", window = \"address:0x1001\" }))")));
         QVERIFY(received.contains(QStringLiteral("eval hl.dispatch(hl.dsp.window.tag({ tag = \"-omashare-active\", window = \"address:0x9999\" }))")));
 
@@ -1053,7 +1054,7 @@ private slots:
                     while (auto *sock = server.nextPendingConnection()) {
                         QObject::connect(sock, &QLocalSocket::readyRead, sock, [sock, this]() {
                             const QByteArray cmd = sock->readAll();
-                            if (cmd.contains("omashare-active-highlight") && cmd.contains("enabled = true"))
+                            if (cmd.contains("omashare-highlight-") && cmd.contains("enabled = true"))
                                 count->fetchAndAddRelaxed(1);
                             if (cmd.contains("hl.dsp.focus"))
                                 focus->fetchAndAddRelaxed(1);
@@ -1207,7 +1208,7 @@ private slots:
                     while (auto *sock = server.nextPendingConnection()) {
                         QObject::connect(sock, &QLocalSocket::readyRead, sock, [sock, this]() {
                             const QByteArray cmd = sock->readAll();
-                            if (cmd.contains("omashare-active-highlight") && cmd.contains("enabled = true"))
+                            if (cmd.contains("omashare-highlight-") && cmd.contains("enabled = true"))
                                 count->fetchAndAddRelaxed(1);
                             if (cmd.contains("hl.dsp.focus"))
                                 focus->fetchAndAddRelaxed(1);
@@ -1295,6 +1296,195 @@ private slots:
 
         serverThread.quit();
         serverThread.wait();
+    }
+
+    void indicatorWaitsForBrowserConfirmSession2() {
+        // When a Chromium browser (Brave/Chrome) requests a share, Session 1 is only
+        // a preview thumbnail inside the browser's Share dialog. IndicatorBackend must
+        // stay quiet on Session 1 (so it doesn't yank focus away from the Share button)
+        // and activate immediately once Session 2 (new PipeWire node ID) starts.
+        QTemporaryDir dir;
+        const QString stateFile = dir.filePath("active.json");
+        const QString dumpPayload = dir.filePath("pw-dump.json");
+        QVERIFY(write(dumpPayload,
+                      R"([{"id":80,"type":"PipeWire:Interface:Node","info":{"state":"running","props":{"node.name":"xdg-desktop-portal-hyprland","media.class":"Video/Source","media.name":"xdph-streaming-80"}}}])"));
+        const QString fakeDump = fakeScript(dir.filePath("pw-dump"), "#!/bin/bash\ncat '" + dumpPayload.toUtf8() + "'\n");
+        const QString fakeCli = fakeScript(dir.filePath("pw-cli"), "#!/bin/bash\nexit 0\n");
+
+        QAtomicInt highlightApplyCount{0};
+        QAtomicInt focusCount{0};
+        QAtomicInt serverReady{0};
+        const QString cmdSockPath = dir.filePath("cmd.sock");
+        class MockCmdThread : public QThread {
+        public:
+            ~MockCmdThread() override {
+                quit();
+                wait();
+            }
+            QString path;
+            QAtomicInt *count = nullptr;
+            QAtomicInt *focus = nullptr;
+            QAtomicInt *ready = nullptr;
+            void run() override {
+                QLocalServer server;
+                if (!server.listen(path))
+                    return;
+                QObject::connect(&server, &QLocalServer::newConnection, &server, [&server, this]() {
+                    while (auto *sock = server.nextPendingConnection()) {
+                        QObject::connect(sock, &QLocalSocket::readyRead, sock, [sock, this]() {
+                            const QByteArray cmd = sock->readAll();
+                            if (cmd.contains("omashare-highlight-") && cmd.contains("enabled = true"))
+                                count->fetchAndAddRelaxed(1);
+                            if (cmd.contains("hl.dsp.focus"))
+                                focus->fetchAndAddRelaxed(1);
+                            if (cmd == "j/monitors")
+                                sock->write(R"([{"id":0,"name":"DP-3","width":3840,"height":2160,"x":0,"y":0,"scale":1.0,"reserved":[0,26,0,0],"activeWorkspace":{"name":"2"},"focused":true}])");
+                            else if (cmd == "j/workspaces" || cmd == "j/clients")
+                                sock->write("[]");
+                            else
+                                sock->write("ok");
+                            sock->flush();
+                            sock->disconnectFromServer();
+                        });
+                        QObject::connect(sock, &QLocalSocket::disconnected, sock, &QObject::deleteLater);
+                    }
+                });
+                ready->storeRelease(1);
+                exec();
+            }
+        } serverThread;
+        serverThread.path = cmdSockPath;
+        serverThread.count = &highlightApplyCount;
+        serverThread.focus = &focusCount;
+        serverThread.ready = &serverReady;
+        serverThread.start();
+        QTRY_VERIFY(serverReady.loadAcquire() == 1);
+
+        QLocalServer eventServer;
+        QVERIFY(eventServer.listen(dir.filePath("events.sock")));
+
+        ShareSession::ActiveShare share;
+        share.type = "window";
+        share.label = "Obsidian";
+        share.appLabel = "Obsidian";
+        share.windowAddress = 0x56416ca22c00ull;
+        share.workspaceName = "3";
+        share.monitorName = "DP-3";
+        share.autoFocus = true;
+        share.waitForBrowserConfirm = true;
+        QVERIFY(ShareSession::save(share, stateFile));
+
+        {
+            IndicatorBackend indicator;
+            indicator.setPathsForTesting(stateFile, cmdSockPath, eventServer.fullServerName(), fakeDump, fakeCli);
+            indicator.setPollIntervalMs(60);
+            indicator.setGracePeriodMs(2000);
+            indicator.setEmptyGraceMs(250);
+
+            QSignalSpy finishedSpy(&indicator, &IndicatorBackend::finished);
+            QVERIFY(indicator.startLive());
+            QTRY_VERIFY(eventServer.hasPendingConnections());
+            QLocalSocket *eventPeer = eventServer.nextPendingConnection();
+
+            // Session 1 (preview): must NOT jump focus or show pill yet.
+            QTest::qWait(220);
+            QVERIFY(!indicator.streamActive());
+            QCOMPARE(focusCount.loadRelaxed(), 0);
+            QCOMPARE(highlightApplyCount.loadRelaxed(), 0);
+            QCOMPARE(finishedSpy.count(), 0);
+
+            // Browser hands off from Session 1 to Session 2 (new PipeWire node ID 84):
+            // indicator activates immediately and focuses/highlights the shared window.
+            QVERIFY(write(dumpPayload,
+                          R"([{"id":84,"type":"PipeWire:Interface:Node","info":{"state":"running","props":{"node.name":"xdg-desktop-portal-hyprland","media.class":"Video/Source","media.name":"xdph-streaming-84"}}}])"));
+            eventPeer->write("screencast>>1,1\n");
+            eventPeer->flush();
+            QTRY_VERIFY_WITH_TIMEOUT(indicator.streamActive(), 1500);
+            QCOMPARE(focusCount.loadRelaxed(), 1);
+            QVERIFY(highlightApplyCount.loadRelaxed() >= 2);
+            QCOMPARE(finishedSpy.count(), 0);
+        }
+
+        serverThread.quit();
+        serverThread.wait();
+    }
+
+    void ensureIndicatorResumesFromLastShareOnRestoreToken() {
+        QTemporaryDir dir;
+        const QString stateFile = dir.filePath("active.json");
+        const QString lastFile = dir.filePath("last.json");
+        const QString dumpPayload = dir.filePath("pw-dump.json");
+        QVERIFY(write(dumpPayload,
+                      R"([{"id":99,"type":"PipeWire:Interface:Node","info":{"state":"running","props":{"node.name":"xdg-desktop-portal-hyprland","media.class":"Video/Source","media.name":"xdph-streaming-99"}}}])"));
+        const QString fakeDump = fakeScript(dir.filePath("pw-dump"), "#!/bin/bash\ncat '" + dumpPayload.toUtf8() + "'\n");
+
+        const QString cmdSockPath = dir.filePath("cmd.sock");
+        QAtomicInt serverReady{0};
+        class MockHyprThread : public QThread {
+        public:
+            ~MockHyprThread() override {
+                quit();
+                wait();
+            }
+            QString path;
+            QAtomicInt *ready = nullptr;
+            void run() override {
+                QLocalServer server;
+                if (!server.listen(path))
+                    return;
+                QObject::connect(&server, &QLocalServer::newConnection, &server, [&server]() {
+                    while (auto *sock = server.nextPendingConnection()) {
+                        QObject::connect(sock, &QLocalSocket::readyRead, sock, [sock]() {
+                            const QByteArray cmd = sock->readAll();
+                            if (cmd == "j/clients")
+                                sock->write(R"([{"address":"0x56416ca22c00","class":"md.obsidian.Obsidian","title":"Goals","workspace":{"id":3,"name":"3","type":"normal"},"monitor":1,"at":[0,26],"size":[1920,1054],"floating":false,"fullscreen":0,"mapped":true,"hidden":false,"visible":true,"grouped":[],"focusHistoryID":1}])");
+                            else
+                                sock->write("[]");
+                            sock->flush();
+                            sock->disconnectFromServer();
+                        });
+                        QObject::connect(sock, &QLocalSocket::disconnected, sock, &QObject::deleteLater);
+                    }
+                });
+                ready->storeRelease(1);
+                exec();
+            }
+        } hyprThread;
+        hyprThread.path = cmdSockPath;
+        hyprThread.ready = &serverReady;
+        hyprThread.start();
+        QTRY_VERIFY(serverReady.loadAcquire() == 1);
+
+        ShareSession::ActiveShare last;
+        last.type = "window";
+        last.label = "Goals";
+        last.appLabel = "Obsidian";
+        last.windowAddress = 0x56416ca22c00ull;
+        last.workspaceName = "3";
+        last.monitorName = "DP-3";
+        last.autoFocus = true;
+        last.waitForBrowserConfirm = true;
+        QVERIFY(ShareSession::saveLast(last, lastFile));
+
+        // When no active.json exists and a live portal stream appears (restore-token re-share),
+        // prepareResumeForLiveStream populates active.json with waitForBrowserConfirm=false.
+        QVERIFY(ShareSession::prepareResumeForLiveStream(stateFile, lastFile, cmdSockPath, fakeDump));
+        const auto resumed = ShareSession::load(stateFile);
+        QVERIFY(resumed.has_value());
+        QCOMPARE(resumed->windowAddress, 0x56416ca22c00ull);
+        QCOMPARE(resumed->waitForBrowserConfirm, false);
+
+        // Calling again right away (within 3s fresh active.json window) is a safe no-op.
+        QVERIFY(!ShareSession::prepareResumeForLiveStream(stateFile, lastFile, cmdSockPath, fakeDump));
+
+        // Also test Chromium class detection helper.
+        QVERIFY(Hypr::isChromiumBrowserClass("brave-browser"));
+        QVERIFY(Hypr::isChromiumBrowserClass("google-chrome"));
+        QVERIFY(!Hypr::isChromiumBrowserClass("firefox"));
+        QVERIFY(!Hypr::isChromiumBrowserClass("teams-for-linux"));
+
+        hyprThread.quit();
+        hyprThread.wait();
     }
 
     void spawnDetachedCleanClosesInheritedNonCloexecPipes() {

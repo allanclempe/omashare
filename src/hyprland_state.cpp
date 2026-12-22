@@ -208,17 +208,20 @@ bool applyWindowHighlight(quint64 address, const QString &activeHex, const QStri
     const QString c1Dim = toHyprRgba(activeHex, QStringLiteral("cc"), QStringLiteral("rgba(ff4d6dcc)"));
     const QString c2Dim = toHyprRgba(secondaryHex, QStringLiteral("cc"), QStringLiteral("rgba(a855f7cc)"));
 
+    // Color-only rules (no border_size override): changing border_size on a tiled
+    // window shrinks its inner surface by a few pixels mid-stream, which forces
+    // xdg-desktop-portal-hyprland into DMA-BUF renegotiation / SHM fallback.
     const QString ruleActive = QStringLiteral(
-                                   "eval hl.window_rule({ name = \"omashare-active-highlight\", "
+                                   "eval hl.window_rule({ name = \"omashare-highlight-active\", "
                                    "match = { tag = \"omashare-active\", focus = true }, "
                                    "border_color = { colors = { %1, %2 }, angle = 45 }, "
-                                   "border_size = 4, enabled = true })")
+                                   "enabled = true })")
                                    .arg(luaQuote(c1), luaQuote(c2));
     const QString ruleInactive = QStringLiteral(
-                                     "eval hl.window_rule({ name = \"omashare-active-highlight-inactive\", "
+                                     "eval hl.window_rule({ name = \"omashare-highlight-inactive\", "
                                      "match = { tag = \"omashare-active\", focus = false }, "
                                      "border_color = { colors = { %1, %2 }, angle = 45 }, "
-                                     "border_size = 4, enabled = true })")
+                                     "enabled = true })")
                                      .arg(luaQuote(c1Dim), luaQuote(c2Dim));
     const QString tagCmd = QStringLiteral("eval hl.dispatch(hl.dsp.window.tag({ tag = \"+omashare-active\", window = %1 }))")
                                .arg(luaQuote(QStringLiteral("address:") + formatAddress(address)));
@@ -231,17 +234,22 @@ bool applyWindowHighlight(quint64 address, const QString &activeHex, const QStri
 
 bool clearWindowHighlight(quint64 address, const QString &socketPath) {
     bool ok = true;
-    ok = (sendCommand(QByteArrayLiteral("eval hl.window_rule({ name = \"omashare-active-highlight\", enabled = false })"),
+    ok = (sendCommand(QByteArrayLiteral("eval hl.window_rule({ name = \"omashare-highlight-active\", enabled = false })"),
                       socketPath)
               .trimmed()
           == "ok")
         && ok;
     ok = (sendCommand(
-              QByteArrayLiteral("eval hl.window_rule({ name = \"omashare-active-highlight-inactive\", enabled = false })"),
+              QByteArrayLiteral("eval hl.window_rule({ name = \"omashare-highlight-inactive\", enabled = false })"),
               socketPath)
               .trimmed()
           == "ok")
         && ok;
+    // Also disable legacy rule names from earlier builds that overrode border_size.
+    sendCommand(QByteArrayLiteral("eval hl.window_rule({ name = \"omashare-active-highlight\", enabled = false })"),
+                socketPath);
+    sendCommand(QByteArrayLiteral("eval hl.window_rule({ name = \"omashare-active-highlight-inactive\", enabled = false })"),
+                socketPath);
 
     if (address != 0) {
         const QString untag = QStringLiteral("eval hl.dispatch(hl.dsp.window.tag({ tag = \"-omashare-active\", window = %1 }))")
@@ -274,6 +282,30 @@ bool clearWindowHighlight(quint64 address, const QString &socketPath) {
         }
     }
     return ok;
+}
+
+bool isChromiumBrowserClass(const QString &windowClass) {
+    const QString c = windowClass.trimmed().toLower();
+    if (c.isEmpty())
+        return false;
+    return c == QStringLiteral("brave-browser") || c == QStringLiteral("brave-browser-beta")
+        || c == QStringLiteral("brave-browser-nightly") || c == QStringLiteral("google-chrome")
+        || c == QStringLiteral("google-chrome-beta") || c == QStringLiteral("google-chrome-unstable")
+        || c == QStringLiteral("chromium") || c == QStringLiteral("chromium-browser")
+        || c == QStringLiteral("vivaldi-stable") || c == QStringLiteral("vivaldi-snapshot")
+        || c == QStringLiteral("microsoft-edge") || c == QStringLiteral("microsoft-edge-beta")
+        || c == QStringLiteral("microsoft-edge-dev") || c == QStringLiteral("opera")
+        || c == QStringLiteral("helium") || c.startsWith(QStringLiteral("chrome-"));
+}
+
+bool hasBrowserSharingIndicator(const Snapshot &snap) {
+    for (const ClientInfo &c : snap.clients) {
+        if (!c.mapped)
+            continue;
+        if (c.title.contains(QStringLiteral("is sharing"), Qt::CaseInsensitive))
+            return true;
+    }
+    return false;
 }
 
 bool setIndicatorNoScreenShare(bool enabled, const QString &socketPath) {

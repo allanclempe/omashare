@@ -155,6 +155,22 @@ void Backend::loadFromEnvironment(bool allowTokenByDefault, bool enablePreviewCa
 
     const Hypr::Snapshot hypr = Hypr::queryLiveSnapshot(m_hyprSocketPath);
 
+    // Detect if the focused window that opened the portal picker is a Chromium
+    // browser (Brave, Chrome, etc.), which shows its own preview/Share dialog
+    // after the portal picker returns.
+    m_callerIsChromium = false;
+    const Hypr::ClientInfo *focusedClient = nullptr;
+    for (const Hypr::ClientInfo &c : hypr.clients) {
+        if (!c.mapped)
+            continue;
+        if (!focusedClient || c.focusHistoryId < focusedClient->focusHistoryId)
+            focusedClient = &c;
+    }
+    if (focusedClient) {
+        m_callerIsChromium = Hypr::isChromiumBrowserClass(focusedClient->windowClass)
+            || Hypr::isChromiumBrowserClass(focusedClient->initialClass);
+    }
+
     // When launched outside xdg-desktop-portal-hyprland (for example from the
     // app launcher or terminal), synthesize entries from live Hyprland state so
     // the user can inspect and test the picker interactively.
@@ -427,6 +443,7 @@ void Backend::commitSelection(const Xdph::Selection &selection) {
 
     ShareSession::ActiveShare share;
     share.startedAtMs = QDateTime::currentMSecsSinceEpoch();
+    share.waitForBrowserConfirm = m_callerIsChromium;
     switch (selection.type) {
     case Xdph::SelectionType::None:
         break;

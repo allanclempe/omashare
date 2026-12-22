@@ -299,6 +299,9 @@ bool IndicatorBackend::startLive(const std::optional<ShareSession::ActiveShare> 
     m_cleanedUp = false;
     m_sawLiveStream = false;
     m_streamActive = false;
+    m_sawPreviewStream = false;
+    m_hadBrowserSharingBarAtStart = false;
+    m_previewNodeIds.clear();
     m_consecutiveEmptyPolls = 0;
     m_emptySinceMs = 0;
     m_startedMonotonicMs = QDateTime::currentMSecsSinceEpoch();
@@ -312,6 +315,11 @@ bool IndicatorBackend::startLive(const std::optional<ShareSession::ActiveShare> 
     if (m_share.startedAtMs <= 0)
         m_share.startedAtMs = m_startedMonotonicMs;
     ShareSession::save(m_share, m_statePath);
+
+    if (m_share.waitForBrowserConfirm) {
+        const Hypr::Snapshot initialSnap = Hypr::queryLiveSnapshot(m_hyprSocketPath);
+        m_hadBrowserSharingBarAtStart = Hypr::hasBrowserSharingIndicator(initialSnap);
+    }
 
     m_liveTitle = m_share.label;
     emit shareChanged();
@@ -471,6 +479,10 @@ void IndicatorBackend::handleEventLine(const QByteArray &line) {
         startPipewireCheck();
         return;
     }
+    if (name == "openwindow" && !m_streamActive && m_share.waitForBrowserConfirm) {
+        if (payload.toLower().contains("is sharing"))
+            startPipewireCheck();
+    }
     if (name == "closewindow" && m_share.type == QStringLiteral("window") && m_share.windowAddress != 0) {
         const quint64 closedAddr = Hypr::parseAddress(QString::fromUtf8(payload));
         if (closedAddr == m_share.windowAddress)
@@ -554,14 +566,59 @@ void IndicatorBackend::handlePipewireResult(const QByteArray &stdoutBytes) {
     const auto streams = ShareSession::parsePortalStreams(stdoutBytes);
 
     if (!m_streamActive) {
-        bool runningOrIdle = false;
+        QVector<quint32> runningIds;
         for (const ShareSession::PortalStream &s : streams) {
-            if (s.state.isEmpty() || s.state == QStringLiteral("running") || s.state == QStringLiteral("idle")) {
-                runningOrIdle = true;
-                break;
-            }
+            if (s.state.isEmpty() || s.state == QStringLiteral("running") || s.state == QStringLiteral("idle"))
+                runningIds.push_back(s.nodeId);
         }
-        if (runningOrIdle) {
+
+        if (m_share.waitForBrowserConfirm) {
+            if (!runningIds.isEmpty()) {
+                m_emptySinceMs = 0;
+                m_consecutiveEmptyPolls = 0;
+                if (!m_sawPreviewStream) {
+                    // First stream after picking in a Chromium browser is the preview
+                    // thumbnail inside Chrome/Brave's own Share dialog. Record its node ID(s)
+                    // and stay quiet so we don't steal focus before the user clicks Share.
+                    m_sawPreviewStream = true;
+                    for (quint32 id : runningIds)
+                        m_previewNodeIds.insert(id);
+                }
+
+                bool confirmed = false;
+                for (quint32 id : runningIds) {
+                    if (!m_previewNodeIds.contains(id)) {
+                        confirmed = true;
+                        break;
+                    }
+                }
+                if (!confirmed && !m_hadBrowserSharingBarAtStart) {
+                    const Hypr::Snapshot snap = Hypr::queryLiveSnapshot(m_hyprSocketPath);
+                    if (Hypr::hasBrowserSharingIndicator(snap))
+                        confirmed = true;
+                }
+                if (confirmed) {
+                    activateLiveStream();
+                    return;
+                }
+                return;
+            }
+
+            const qint64 now = QDateTime::currentMSecsSinceEpoch();
+            if (m_sawPreviewStream) {
+                if (m_emptySinceMs <= 0)
+                    m_emptySinceMs = now;
+                ++m_consecutiveEmptyPolls;
+                if (m_consecutiveEmptyPolls >= 2 && (now - m_emptySinceMs) >= m_emptyGraceMs)
+                    finishSession();
+                return;
+            }
+            if ((now - m_startedMonotonicMs) >= m_gracePeriodMs)
+                finishSession();
+            return;
+        }
+
+        if (!runningIds.isEmpty()) {
             activateLiveStream();
             return;
         }

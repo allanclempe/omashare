@@ -108,8 +108,11 @@ BarWidget {
     if (!sharingActive) {
       popupOpen = false
       shareMeta = ShareModel.emptyShareState()
-    } else if (!previewActive && stateFilePath !== "") {
-      shareFile.reload()
+    } else if (!previewActive) {
+      if (root.bar)
+        root.bar.run("omashare --ensure-indicator")
+      if (stateFilePath !== "")
+        shareFile.reload()
     }
   }
 

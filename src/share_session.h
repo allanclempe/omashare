@@ -25,6 +25,7 @@ struct ActiveShare {
     qint64 startedAtMs = 0;
     qint64 indicatorPid = 0;
     bool autoFocus = true;
+    bool waitForBrowserConfirm = false;
 
     bool isValid() const { return !type.isEmpty(); }
     QJsonObject toJson() const;
@@ -44,13 +45,16 @@ struct StopResult {
     bool clearedHighlight = false;
 };
 
-// Default runtime state path: `$XDG_RUNTIME_DIR/omashare/active.json`.
+// Default runtime state paths under `$XDG_RUNTIME_DIR/omashare/`.
 QString defaultStatePath();
+QString defaultLastStatePath();
 
-// Atomically save, load, or clear the active share metadata file.
+// Atomically save, load, or clear the active share metadata file (and last-selected share).
 bool save(const ActiveShare &share, const QString &statePath = {});
 std::optional<ActiveShare> load(const QString &statePath = {});
 bool clear(const QString &statePath = {});
+bool saveLast(const ActiveShare &share, const QString &lastStatePath = {});
+std::optional<ActiveShare> loadLast(const QString &lastStatePath = {});
 
 // Parse `pw-dump` JSON output for active xdg-desktop-portal-hyprland streams (`xdph-streaming-*`).
 QVector<PortalStream> parsePortalStreams(const QByteArray &pwDumpJson);
@@ -61,8 +65,17 @@ QVector<PortalStream> queryActivePortalStreams(const QString &pwDumpCmd = {});
 // Focus the shared window, workspace, or monitor in Hyprland.
 bool focusTarget(const ActiveShare &share, const QString &hyprSocketPath = {});
 
+// Check whether a PID belongs to a live `omashare` process.
+bool isIndicatorProcessAlive(qint64 pid);
+
 // Terminate an existing omashare indicator process (verified via `/proc/<pid>/cmdline`).
 bool terminateIndicatorProcess(qint64 pid);
+
+// Prepare `active.json` from `last.json` when a portal PipeWire stream is live
+// (e.g. browser restore-token re-share) and no indicator process is already running.
+// Returns true if the caller should spawn `omashare --indicator`.
+bool prepareResumeForLiveStream(const QString &statePath = {}, const QString &lastStatePath = {},
+                                const QString &hyprSocketPath = {}, const QString &pwDumpCmd = {});
 
 // Spawn a fully detached process with stdin/stdout/stderr redirected to `/dev/null`
 // and EVERY inherited file descriptor >= 3 closed (preventing non-CLOEXEC pipes

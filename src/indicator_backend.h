@@ -7,6 +7,7 @@
 #include <QLocalSocket>
 #include <QObject>
 #include <QProcess>
+#include <QSet>
 #include <QString>
 #include <QTimer>
 
@@ -140,6 +141,9 @@ private:
     QTimer m_pwTimeout;
     bool m_sawLiveStream = false;
     bool m_streamActive = false;
+    bool m_sawPreviewStream = false;
+    bool m_hadBrowserSharingBarAtStart = false;
+    QSet<quint32> m_previewNodeIds;
     int m_consecutiveEmptyPolls = 0;
     qint64 m_emptySinceMs = 0;
     qint64 m_startedMonotonicMs = 0;

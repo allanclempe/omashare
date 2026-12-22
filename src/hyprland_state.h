@@ -167,6 +167,13 @@ bool applyWindowHighlight(quint64 address, const QString &activeHex = {}, const 
                           const QString &socketPath = {});
 bool clearWindowHighlight(quint64 address = 0, const QString &socketPath = {});
 
+// True when a client belongs to a Chromium-based browser that shows its own
+// preview/confirm dialog after the portal picker returns.
+bool isChromiumBrowserClass(const QString &windowClass);
+
+// True when a browser's "… is sharing …" bar window is mapped in Hyprland.
+bool hasBrowserSharingIndicator(const Snapshot &snap);
+
 // Keep the floating `omashare-indicator` layer surface out of screen/region captures.
 bool setIndicatorNoScreenShare(bool enabled, const QString &socketPath = {});
 
